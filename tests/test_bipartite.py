@@ -469,9 +469,14 @@ class TestBipartiteExtras:
                     [str(x) for x in top], top_personalization={"0": 1.0}, weighted=True
                 )
                 assert _relabel(g, ours) == pytest.approx(ref)
+        # A bipartite graph scores exactly 1, not 1 to within rounding
         square = ec.Graph().add_cycle_graph(4)
-        assert square.spectral_bipartivity() == pytest.approx(1.0)
+        assert square.spectral_bipartivity() == 1.0
+        ids = square.get_node_ids(limit=None)
+        assert square.spectral_bipartivity(nodes=ids) == dict.fromkeys(ids, 1.0)
         assert ec.Graph().add_cycle_graph(3).spectral_bipartivity() < 1
+        loop = ec.Graph.from_edges([("a", "b"), ("b", "b")], directed=False)
+        assert loop.spectral_bipartivity() < 1
 
     def test_projections_matrix_and_node_sets(self):
         for B, g, a, rnd in _random_bipartite():
