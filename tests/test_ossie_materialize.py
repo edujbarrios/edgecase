@@ -156,6 +156,36 @@ def test_a_subtype_is_keyed_by_its_supertypes_identifier():
     assert list(nodes(g)) == ["Employee:7"]
 
 
+def test_a_subtype_that_keeps_its_supertypes_identifier_is_keyed_by_it():
+    # A contractor declares the identifier it inherits, and is the employee of that nr; an
+    # intern has an identifier of its own, and is a node of its own
+    ontology = HR + """  - name: Contractor
+    type: EntityType
+    extends: [Employee]
+    identify_by: [nr]
+  - name: Intern
+    type: EntityType
+    extends: [Employee]
+    identify_by: [badge]
+    relationships:
+      - {name: badge, roles: [{concept: String}], multiplicity: OneToOne,
+         verbalizes: ["{Intern} has badge {String}"]}
+"""
+    g = ec.materialize(
+        mapping(
+            objects("Employee", "EMPLOYEE.NR"),
+            objects("Contractor", "EMPLOYEE.NR"),
+            objects("Intern", "EMPLOYEE.BADGE"),
+        ),
+        {"EMPLOYEE": pl.DataFrame({"NR": [7], "BADGE": ["b1"]})},
+        ontology=ontology,
+    )
+    assert nodes(g, "type", "nr", "badge") == {
+        "Employee:7": (["Contractor", "Employee"], 7, None),
+        "Intern:b1": (["Intern", "Employee"], None, "b1"),
+    }
+
+
 def test_value_types_make_no_nodes():
     g = ec.materialize(
         mapping(objects("EmployeeNr", "EMPLOYEE.NR"), objects("Employee", "EMPLOYEE.NR")),
@@ -788,6 +818,44 @@ def test_people():
         True,
     )
     assert ("ExitEvent:(e3, 2026-03-01)", "Employee:e3") in [e[:2] for e in edges(g)]
+
+
+def test_sap_business_partner():
+    # A sales area's customer is identified by the nr Customer inherits from BusinessPartner,
+    # so it's the business partner of that nr, mapped as a customer too
+    tables = {
+        "BUSINESS_PARTNER": pl.DataFrame(
+            {
+                "BP_NUMBER": ["1000", "1001", "1002"],
+                "BP_CATEGORY": ["1", "2", "2"],
+                "BP_FULL_NAME": ["Ann Lee", "Acme", "Globex"],
+                "COUNTRY": ["DE", "US", "FR"],
+            }
+        ),
+        "CUSTOMER": pl.DataFrame({"BUSINESS_PARTNER": ["1001", "1002"], "CUSTOMER": ["C1", "C2"]}),
+        "CUSTOMER_SALES_AREA": pl.DataFrame(
+            {
+                "BUSINESS_PARTNER": ["1001", "1002"],
+                "SALES_ORG": ["1010", "1010"],
+                "DISTR_CHANNEL": ["10", "10"],
+                "DIVISION": ["00", "00"],
+                "DELIVERY_BLOCK": ["", "01"],
+            }
+        ),
+    }
+    g = ec.materialize(EXAMPLES / "sap_business_partner.mapping.yaml", tables)
+    assert nodes(g, "type", "customer_nr", "delivery_blocked") == {
+        "BusinessPartner:1000": (["BusinessPartner"], None, None),
+        "BusinessPartner:1001": (["Customer", "BusinessPartner"], "C1", None),
+        "BusinessPartner:1002": (["Customer", "BusinessPartner"], "C2", None),
+        "CustomerSalesArea:(1001, 1010, 10, 00)": (["CustomerSalesArea"], None, None),
+        "CustomerSalesArea:(1002, 1010, 10, 00)": (["CustomerSalesArea"], None, True),
+    }
+    assert edges(g) == [
+        ("CustomerSalesArea:(1001, 1010, 10, 00)", "BusinessPartner:1001", "customer"),
+        ("CustomerSalesArea:(1002, 1010, 10, 00)", "BusinessPartner:1002", "customer"),
+    ]
+    assert g.validate(EXAMPLES / "sap_business_partner.ontology.yaml", closed=True).height == 0
 
 
 def at(hour: int) -> dt.datetime:

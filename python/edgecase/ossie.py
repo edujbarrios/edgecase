@@ -3804,6 +3804,22 @@ def _relationship_named(written: str, concept: str, known: _Concepts) -> tuple[s
     return name, known.relationships[declared_by][name], declared_by
 
 
+def _keyed(concept: str, known: _Concepts) -> str:
+    """The concept whose `identify_by` keys an entity type's objects: the nearest it extends (or
+    itself) that has one, or else above that, the nearest that's identified by the same
+    relationships, so an object of a subtype that keeps its supertype's identifier is the
+    supertype's object, by the same label."""
+    key = next((c for c in known.ancestors(concept) if known.identifiers.get(c)), concept)
+    while True:
+        above = next((c for c in known.ancestors(key)[1:] if known.identifiers.get(c)), None)
+        if above is None or sorted(known.identifiers[above]) != sorted(known.identifiers[key]):
+            return key
+        if any(known.declaring(above, name) != known.declaring(key, name)
+               for name in known.identifiers[key]):
+            return key
+        key = above
+
+
 def _resolve(node: dict, concept: Optional[str], known: _Concepts,
              at: str) -> Union[_Object, _Value, None]:
     """The objects an object or referent mapping maps, of `concept` unless it names its own:
@@ -3814,7 +3830,7 @@ def _resolve(node: dict, concept: Optional[str], known: _Concepts,
         return _Value(concept, node["expression"])
     if kind != "EntityType":
         return None
-    key = next((c for c in known.ancestors(concept) if known.identifiers.get(c)), concept)
+    key = _keyed(concept, known)
     identify_by = known.identifiers.get(key, [])
     if "referent_mappings" not in node:
         # An expression alone, which the checks allow only for a simple identifier
@@ -4151,9 +4167,10 @@ def materialize(
       `link_mappings`, becomes a node, labeled with the concept that identifies it and its
       identifier: `Employee:17`, or, for an identifier of more than one part, its parts in
       parentheses, in the order of the concept's `identify_by`: `Model:(737, Boeing)`. That
-      concept is the nearest that declares `identify_by`, the object's own or one it extends, so
-      an object mapped as a `Manager` and as an `Employee`, identified as employees are, is one
-      node, `Employee:17`.
+      concept is the nearest that declares `identify_by`, the object's own or one it extends, or
+      the one above that whose `identify_by` it repeats, so an object mapped as a `Manager` and
+      as an `Employee`, identified as employees are, is one node, `Employee:17`, whether
+      `Manager` declares that `identify_by` too or only inherits it.
     - a node's `type` lists the concepts it was mapped as and all those they extend (but `Any`),
       the most specific first, so that `match("MATCH (e:Employee) ...")` finds the managers
       too. Its identifying values are attributes, named by their relationships (an employee's
