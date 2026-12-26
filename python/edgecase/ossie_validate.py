@@ -538,8 +538,27 @@ class _Validator:
         return frame.join(labels, on=column, how="left")
 
     def endpoints(self, link: _Relationship, frame: pl.DataFrame) -> None:
-        """Each entity a link links is of the concept of its role."""
-        if link.form not in ("edge", "reified"):
+        """Each entity a link links is of the concept of its role, and a link has an object in
+        each role."""
+        if link.form not in ("structs", "edge", "reified"):
+            return
+        for i, (var, concept, entity) in enumerate(link.roles):
+            missing = frame.filter(pl.col(f"__r{i}").is_null())
+            if entity or not missing.height:
+                continue
+            lacking = f"with no {var}, {_a(concept)}"
+            if link.form == "structs":
+                message = pl.lit(f"has a link of {link.declared} {lacking}")
+            elif link.form == "edge":
+                message = pl.concat_str(
+                    pl.lit(f"links {_a(link.concept)} to "),
+                    pl.col("__target").fill_null("a node"),
+                    pl.lit(f" {lacking}"),
+                )
+            else:
+                message = pl.lit(f"is a link of {link.declared} {lacking}")
+            self.found.append(_rows(missing, "endpoint", link.declared, message))
+        if link.form == "structs":
             return
         types = self.population.types_of
         for i in ([0] if link.form == "reified" else []) + link.entities:
