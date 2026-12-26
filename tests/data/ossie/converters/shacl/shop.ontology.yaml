@@ -1,0 +1,39 @@
+# EdgeCase's own ontology of a shop, the one tests/test_ossie_materialize.py materializes,
+# for its links of values and its link among three entities
+
+version: 0.3.0.dev0
+name: shop
+concepts:
+  - name: Product
+    type: EntityType
+    identify_by: [sku]
+    relationships:
+      - {name: sku, roles: [{concept: String}], multiplicity: OneToOne,
+         verbalizes: ["{Product} has sku {String}"]}
+  - name: Store
+    type: EntityType
+    identify_by: [code]
+    relationships:
+      - {name: code, roles: [{concept: String}], multiplicity: OneToOne,
+         verbalizes: ["{Store} has code {String}"]}
+  - name: Customer
+    type: EntityType
+    identify_by: [nr]
+    relationships:
+      - {name: nr, roles: [{concept: Integer}], multiplicity: OneToOne,
+         verbalizes: ["{Customer} has number {Integer}"]}
+      - {name: email, roles: [{concept: String}], verbalizes: ["{Customer} has email {String}"]}
+      - {name: joined, roles: [{concept: Date}], multiplicity: ManyToOne,
+         verbalizes: ["{Customer} joined on {Date}"]}
+      - {name: credit, roles: [{concept: Decimal}], multiplicity: ManyToOne,
+         verbalizes: ["{Customer} has credit {Decimal}"]}
+      - {name: vip, verbalizes: ["{Customer} is a VIP"]}
+      - name: lives_at
+        roles: [{concept: String, name: city}, {concept: String, name: zip}]
+        verbalizes: ["{Customer} lives at {String:zip} {String:city}"]
+      - name: bought
+        roles: [{concept: Product}, {concept: Integer, name: quantity}]
+        verbalizes: ["{Customer} bought {Integer:quantity} of {Product}"]
+      - name: rated
+        roles: [{concept: Product}, {concept: Store}, {concept: Integer, name: stars}]
+        verbalizes: ["{Customer} rated {Product} bought at {Store} with {Integer:stars}"]

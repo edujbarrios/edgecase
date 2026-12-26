@@ -1,0 +1,507 @@
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+<http://example.org/flights/FlightRegistersLongitudeSeries> a sh:NodeShape ;
+  sh:property <http://example.org/flights/FlightRegistersLongitudeSeries-date_time> , <http://example.org/flights/FlightRegistersLongitudeSeries-degrees_longitude> ;
+  sh:targetClass <http://example.org/flights/FlightRegistersLongitudeSeries> .
+
+<http://example.org/flights/FlightRegistersLongitudeSeries-date_time> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/date_time> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/FlightRegistersLongitudeSeries-degrees_longitude> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/degrees_longitude> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:minInclusive "-180"^^xsd:decimal ;
+  sh:maxInclusive "180"^^xsd:decimal ;
+  sh:order 2 .
+
+<http://example.org/flights/Airport> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Airport-Airport.city> , <http://example.org/flights/Airport-Airport.serves> , <http://example.org/flights/Airport-Airport.average_departure_delay> , <http://example.org/flights/Airport-Airport.longitude> , <http://example.org/flights/Airport-Airport.average_arrival_delay> , <http://example.org/flights/Airport-Airport.name> , <http://example.org/flights/Airport-Airport.code> , <http://example.org/flights/Airport-Airport.latitude> ;
+  sh:targetClass <http://example.org/flights/Airport> .
+
+<http://example.org/flights/Airport-Airport.city> sh:name "is located in" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.city> ;
+  sh:class <http://example.org/flights/City> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/flights/Airport-Airport.serves> sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.serves> ;
+  sh:class <http://example.org/flights/Market> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 2 .
+
+<http://example.org/flights/Airport-Airport.average_departure_delay> sh:name "has average- departure" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.average_departure_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/flights/Airport-Airport.longitude> sh:name "centers at" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.longitude> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:minInclusive "-180"^^xsd:decimal ;
+  sh:maxInclusive "180"^^xsd:decimal ;
+  sh:order 4 .
+
+<http://example.org/flights/Airport-Airport.average_arrival_delay> sh:name "has average- arrival" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.average_arrival_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 5 .
+
+<http://example.org/flights/Airport-Airport.name> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 6 .
+
+<http://example.org/flights/Airport-Airport.code> sh:name "has" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.code> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 7 .
+
+<http://example.org/flights/Airport-Airport.latitude> sh:name "centers at" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Airport.latitude> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:minInclusive "-90"^^xsd:decimal ;
+  sh:maxInclusive "90"^^xsd:decimal ;
+  sh:order 8 .
+
+<http://example.org/flights/Route> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Route-Route.average_departure_delay> , <http://example.org/flights/Route-Route.average_arrival_delay> , <http://example.org/flights/Route-Route.distance> , <http://example.org/flights/Route-Route.lies_in> , <http://example.org/flights/Route-Route.id> , <http://example.org/flights/Route-Route.route_name> , <http://example.org/flights/Route-Route.destination> , <http://example.org/flights/Route-Route.departure> ;
+  sh:targetClass <http://example.org/flights/Route> .
+
+<http://example.org/flights/Route-Route.average_departure_delay> sh:name "has average- departure" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.average_departure_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/Route-Route.average_arrival_delay> sh:name "has average- arrival" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.average_arrival_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Route-Route.distance> sh:name "spans" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.distance> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/flights/Route-Route.lies_in> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.lies_in> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:minInclusive 1 ;
+  sh:maxInclusive 10 ;
+  sh:order 4 .
+
+<http://example.org/flights/Route-Route.id> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.id> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 5 .
+
+<http://example.org/flights/Route-Route.route_name> sh:name "has name-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.route_name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 6 .
+
+<http://example.org/flights/Route-Route.destination> sh:name "connects to destination-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.destination> ;
+  sh:class <http://example.org/flights/Airport> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 7 .
+
+<http://example.org/flights/Route-Route.departure> sh:name "connects to departure-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Route.departure> ;
+  sh:class <http://example.org/flights/Airport> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 8 .
+
+<http://example.org/flights/Runway> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Runway-Runway.airport> , <http://example.org/flights/Runway-Runway.designator> , <http://example.org/flights/Runway-Runway.length> , <http://example.org/flights/Runway-Runway.geometry> ;
+  sh:targetClass <http://example.org/flights/Runway> .
+
+<http://example.org/flights/Runway-Runway.airport> sh:name "belongs to" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Runway.airport> ;
+  sh:class <http://example.org/flights/Airport> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/flights/Runway-Runway.designator> sh:name "uses" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Runway.designator> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Runway-Runway.length> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Runway.length> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/flights/Runway-Runway.geometry> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Runway.geometry> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 4 .
+
+<http://example.org/flights/Manufacturer> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Manufacturer-Manufacturer.name> ;
+  sh:targetClass <http://example.org/flights/Manufacturer> .
+
+<http://example.org/flights/Manufacturer-Manufacturer.name> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Manufacturer.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/City> a sh:NodeShape ;
+  sh:property <http://example.org/flights/City-City.name> , <http://example.org/flights/City-City.state> ;
+  sh:targetClass <http://example.org/flights/City> .
+
+<http://example.org/flights/City-City.name> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/City.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/City-City.state> sh:name "is located in" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/City.state> ;
+  sh:class <http://example.org/flights/State> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 2 .
+
+<http://example.org/flights/Flight> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Flight-Flight.departure_delay> , <http://example.org/flights/Flight-Flight.number> , <http://example.org/flights/Flight-Flight.scheduled_departure> , <http://example.org/flights/Flight-Flight.arrival_delay> , <http://example.org/flights/Flight-Flight.canceled> , <http://example.org/flights/Flight-Flight.canceled_due_to> , <http://example.org/flights/Flight-Flight.distance> , <http://example.org/flights/Flight-Flight.id> , <http://example.org/flights/Flight-Flight.scheduled_arrival> , <http://example.org/flights/Flight-Flight.registers_longitude_series> , <http://example.org/flights/Flight-Flight.registers_latitude_series> , <http://example.org/flights/Flight-Flight.date> , <http://example.org/flights/Flight-Flight.departs_at> , <http://example.org/flights/Flight-Flight.diverted> , <http://example.org/flights/Flight-Flight.arrives_at> , <http://example.org/flights/Flight-Flight.route> , <http://example.org/flights/Flight-Flight.aircraft> , <http://example.org/flights/Flight-Flight.operated_by> ;
+  sh:targetClass <http://example.org/flights/Flight> .
+
+<http://example.org/flights/Flight-Flight.departure_delay> sh:name "has departure-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.departure_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/Flight-Flight.number> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.number> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Flight-Flight.scheduled_departure> sh:name "is scheduled to depart at" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.scheduled_departure> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/flights/Flight-Flight.arrival_delay> sh:name "has arrival-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.arrival_delay> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 4 .
+
+<http://example.org/flights/Flight-Flight.canceled> sh:name "was canceled" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.canceled> ;
+  sh:datatype xsd:boolean ;
+  sh:nodeKind sh:Literal ;
+  sh:order 5 .
+
+<http://example.org/flights/Flight-Flight.canceled_due_to> sh:name "was canceled due to" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.canceled_due_to> ;
+  sh:class <http://example.org/flights/CancelationReason> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 6 .
+
+<http://example.org/flights/Flight-Flight.distance> sh:name "spans actual-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.distance> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 7 .
+
+<http://example.org/flights/Flight-Flight.id> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.id> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 8 .
+
+<http://example.org/flights/Flight-Flight.scheduled_arrival> sh:name "is scheduled to arrive at" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.scheduled_arrival> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 9 .
+
+<http://example.org/flights/Flight-Flight.registers_longitude_series> sh:path <http://example.org/flights/Flight.registers_longitude_series> ;
+  sh:class <http://example.org/flights/FlightRegistersLongitudeSeries> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 10 .
+
+<http://example.org/flights/Flight-Flight.registers_latitude_series> sh:path <http://example.org/flights/Flight.registers_latitude_series> ;
+  sh:class <http://example.org/flights/FlightRegistersLatitudeSeries> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 11 .
+
+<http://example.org/flights/Flight-Flight.date> sh:name "is scheduled to depart on" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.date> ;
+  sh:datatype xsd:date ;
+  sh:nodeKind sh:Literal ;
+  sh:order 12 .
+
+<http://example.org/flights/Flight-Flight.departs_at> sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.departs_at> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 13 .
+
+<http://example.org/flights/Flight-Flight.diverted> sh:name "was diverted" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.diverted> ;
+  sh:datatype xsd:boolean ;
+  sh:nodeKind sh:Literal ;
+  sh:order 14 .
+
+<http://example.org/flights/Flight-Flight.arrives_at> sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.arrives_at> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 15 .
+
+<http://example.org/flights/Flight-Flight.route> sh:name "traverses" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.route> ;
+  sh:class <http://example.org/flights/Route> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 16 .
+
+<http://example.org/flights/Flight-Flight.aircraft> sh:name "uses" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.aircraft> ;
+  sh:class <http://example.org/flights/Aircraft> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 17 .
+
+<http://example.org/flights/Flight-Flight.operated_by> sh:name "is operated by" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Flight.operated_by> ;
+  sh:class <http://example.org/flights/Carrier> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 18 .
+
+<http://example.org/flights/FlightRegistersLatitudeSeries> a sh:NodeShape ;
+  sh:property <http://example.org/flights/FlightRegistersLatitudeSeries-date_time> , <http://example.org/flights/FlightRegistersLatitudeSeries-degrees_latitude> ;
+  sh:targetClass <http://example.org/flights/FlightRegistersLatitudeSeries> .
+
+<http://example.org/flights/FlightRegistersLatitudeSeries-date_time> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/date_time> ;
+  sh:datatype xsd:dateTime ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/FlightRegistersLatitudeSeries-degrees_latitude> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/degrees_latitude> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:minInclusive "-90"^^xsd:decimal ;
+  sh:maxInclusive "90"^^xsd:decimal ;
+  sh:order 2 .
+
+<http://example.org/flights/Model> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Model-Model.name> , <http://example.org/flights/Model-Model.manufacturer> ;
+  sh:targetClass <http://example.org/flights/Model> .
+
+<http://example.org/flights/Model-Model.name> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Model.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/Model-Model.manufacturer> sh:name "is manufactured by" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Model.manufacturer> ;
+  sh:class <http://example.org/flights/Manufacturer> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 2 .
+
+<http://example.org/flights/Market> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Market-Market.name> ;
+  sh:targetClass <http://example.org/flights/Market> .
+
+<http://example.org/flights/Market-Market.name> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Market.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/CancelationReason> a sh:NodeShape ;
+  rdfs:comment "A curated set of reasons that explain why a flight is canceled" ;
+  sh:property <http://example.org/flights/CancelationReason-CancelationReason.code> , <http://example.org/flights/CancelationReason-CancelationReason.description> ;
+  sh:targetClass <http://example.org/flights/CancelationReason> .
+
+<http://example.org/flights/CancelationReason-CancelationReason.code> sh:name "is identified by" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/CancelationReason.code> ;
+  sh:in ( <http://example.org/flights/CancelationCode.A> <http://example.org/flights/CancelationCode.B> <http://example.org/flights/CancelationCode.C> <http://example.org/flights/CancelationCode.D> ) ;
+  sh:order 1 .
+
+<http://example.org/flights/CancelationReason-CancelationReason.description> sh:name "has description-" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/CancelationReason.description> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Carrier> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Carrier-Carrier.code> , <http://example.org/flights/Carrier-Carrier.name> ;
+  sh:targetClass <http://example.org/flights/Carrier> .
+
+<http://example.org/flights/Carrier-Carrier.code> sh:name "uses" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Carrier.code> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/Carrier-Carrier.name> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Carrier.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Aircraft> a sh:NodeShape ;
+  sh:property <http://example.org/flights/Aircraft-Aircraft.serial_number> , <http://example.org/flights/Aircraft-Aircraft.name> , <http://example.org/flights/Aircraft-Aircraft.number_of_seats> , <http://example.org/flights/Aircraft-Aircraft.tailnum> , <http://example.org/flights/Aircraft-Aircraft.model> , <http://example.org/flights/Aircraft-Aircraft.year_manufactured> , <http://example.org/flights/Aircraft-Aircraft.capacity> , <http://example.org/flights/Aircraft-Aircraft.carrier> ;
+  sh:targetClass <http://example.org/flights/Aircraft> .
+
+<http://example.org/flights/Aircraft-Aircraft.serial_number> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.serial_number> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/Aircraft-Aircraft.name> sh:name "has name" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/flights/Aircraft-Aircraft.number_of_seats> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.number_of_seats> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/flights/Aircraft-Aircraft.tailnum> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.tailnum> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 4 .
+
+<http://example.org/flights/Aircraft-Aircraft.model> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.model> ;
+  sh:class <http://example.org/flights/Model> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 5 .
+
+<http://example.org/flights/Aircraft-Aircraft.year_manufactured> sh:name "was manufactured in" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.year_manufactured> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 6 .
+
+<http://example.org/flights/Aircraft-Aircraft.capacity> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.capacity> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:order 7 .
+
+<http://example.org/flights/Aircraft-Aircraft.carrier> sh:name "is operated by" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/Aircraft.carrier> ;
+  sh:class <http://example.org/flights/Carrier> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 8 .
+
+<http://example.org/flights/State> a sh:NodeShape ;
+  sh:property <http://example.org/flights/State-State.code> , <http://example.org/flights/State-State.name> ;
+  sh:targetClass <http://example.org/flights/State> .
+
+<http://example.org/flights/State-State.code> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/State.code> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/flights/State-State.name> sh:name "has" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/flights/State.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .

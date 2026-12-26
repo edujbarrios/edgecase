@@ -1,0 +1,113 @@
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+<http://example.org/sap_business_partner/BusinessPartner> a sh:NodeShape ;
+  rdfs:comment """A person, organization, or group with which the company has a business interest. Source entity: BusinessPartner (BUT000-class). Identity is simple: a single identifying relationship.
+""" ;
+  sh:property <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.nr> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.category> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.full_name> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.country> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.customer_nr> ;
+  sh:targetClass <http://example.org/sap_business_partner/BusinessPartner> .
+
+<http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.nr> sh:name "is identified by" ;
+  sh:description "Preferred identifier (key element BusinessPartner)." ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/BusinessPartner.nr> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 10 ;
+  sh:order 1 .
+
+<http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.category> sh:name "is of category" ;
+  sh:description "Element BusinessPartnerCategory (domain BU_TYPE)." ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/BusinessPartner.category> ;
+  sh:in ( <http://example.org/sap_business_partner/BusinessPartnerCategory.1> <http://example.org/sap_business_partner/BusinessPartnerCategory.2> <http://example.org/sap_business_partner/BusinessPartnerCategory.3> ) ;
+  sh:order 2 .
+
+<http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.full_name> sh:name "is named" ;
+  sh:description "Element BusinessPartnerFullName; the source label is carried into the verbalization." ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/BusinessPartner.full_name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.country> sh:name "is based in country" ;
+  sh:description """Element Country (domain LAND1, check table T005). Modeled as a relationship to the CountryCode value type, populated from BUSINESS_PARTNER.COUNTRY.
+""" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/BusinessPartner.country> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 3 ;
+  sh:order 4 .
+
+<http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.customer_nr> sh:name "acts as customer" ;
+  sh:description """Association _Customer (I_Customer / FLCU00-class role view). A business partner may hold the customer role; when it does, exactly one customer number applies. Populated from the CUSTOMER dataset, which is what makes the derived Customer population below observable.
+""" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/BusinessPartner.customer_nr> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 10 ;
+  sh:order 5 .
+
+<http://example.org/sap_business_partner/Customer> a sh:NodeShape ;
+  rdfs:comment """A business partner in its customer role. Source entity: Customer (I_Customer). Modeled as a derived subtype: rather than asserting its population, `derived_by` defines it as exactly those business partners that carry a customer number. This is how SAP's role concept reads under a closed-world assumption. The identifier `nr` is inherited from BusinessPartner and declared explicitly in `identify_by`.
+""" ;
+  sh:property <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.nr> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.category> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.full_name> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.country> , <http://example.org/sap_business_partner/BusinessPartner-BusinessPartner.customer_nr> ;
+  sh:targetClass <http://example.org/sap_business_partner/Customer> .
+
+<http://example.org/sap_business_partner/CustomerSalesArea> a sh:NodeShape ;
+  rdfs:comment """Customer master data per sales area. Source entity: CustomerSalesArea (KNVV-class), key = Customer + SalesOrganization + DistributionChannel + Division. The compound identifier is declared as four identifying relationships.
+""" ;
+  sh:property <http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.customer> , <http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.sales_org> , <http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.channel> , <http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.division> , <http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.delivery_blocked> ;
+  sh:targetClass <http://example.org/sap_business_partner/CustomerSalesArea> .
+
+<http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.customer> sh:name "belongs to" ;
+  sh:description """Association _Customer, and the reverse reading of the source's _SalesArea association: one relationship, verbalized in both directions. Functional from the sales area (each sales-area record belongs to exactly one customer); one customer sells through many sales areas.
+""" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/CustomerSalesArea.customer> ;
+  sh:class <http://example.org/sap_business_partner/Customer> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.sales_org> sh:name "is maintained in sales organization" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/CustomerSalesArea.sales_org> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 4 ;
+  sh:order 2 .
+
+<http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.channel> sh:name "sells via distribution channel" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/CustomerSalesArea.channel> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 2 ;
+  sh:order 3 .
+
+<http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.division> sh:name "covers division" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/CustomerSalesArea.division> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:maxLength 2 ;
+  sh:order 4 .
+
+<http://example.org/sap_business_partner/CustomerSalesArea-CustomerSalesArea.delivery_blocked> sh:name "is blocked for delivery" ;
+  sh:description """Element DeliveryIsBlocked (domain LIFSD, CHAR 2: blank means not blocked, any other value is a block reason). Reduced here to a unary flag: a relationship with no roles and no multiplicity, it either holds of a CustomerSalesArea or it does not. Populated by a filtered referent expression in sap_business_partner.mapping.yaml.
+""" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/sap_business_partner/CustomerSalesArea.delivery_blocked> ;
+  sh:datatype xsd:boolean ;
+  sh:nodeKind sh:Literal ;
+  sh:order 5 .

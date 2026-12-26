@@ -1,0 +1,155 @@
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+<http://example.org/shop/CustomerBought> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/CustomerBought-product> , <http://example.org/shop/CustomerBought-quantity> ;
+  sh:targetClass <http://example.org/shop/CustomerBought> .
+
+<http://example.org/shop/CustomerBought-product> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/product> ;
+  sh:class <http://example.org/shop/Product> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/shop/CustomerBought-quantity> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/quantity> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/shop/CustomerLivesAt> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/CustomerLivesAt-city> , <http://example.org/shop/CustomerLivesAt-zip> ;
+  sh:targetClass <http://example.org/shop/CustomerLivesAt> .
+
+<http://example.org/shop/CustomerLivesAt-city> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/city> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/shop/CustomerLivesAt-zip> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/zip> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/shop/CustomerRated> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/CustomerRated-product> , <http://example.org/shop/CustomerRated-store> , <http://example.org/shop/CustomerRated-stars> ;
+  sh:targetClass <http://example.org/shop/CustomerRated> .
+
+<http://example.org/shop/CustomerRated-product> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/product> ;
+  sh:class <http://example.org/shop/Product> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/shop/CustomerRated-store> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/store> ;
+  sh:class <http://example.org/shop/Store> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 2 .
+
+<http://example.org/shop/CustomerRated-stars> sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/stars> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/shop/Customer> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/Customer-Customer.nr> , <http://example.org/shop/Customer-Customer.email> , <http://example.org/shop/Customer-Customer.joined> , <http://example.org/shop/Customer-Customer.credit> , <http://example.org/shop/Customer-Customer.vip> , <http://example.org/shop/Customer-Customer.lives_at> , <http://example.org/shop/Customer-Customer.bought> , <http://example.org/shop/Customer-Customer.rated> ;
+  sh:targetClass <http://example.org/shop/Customer> .
+
+<http://example.org/shop/Customer-Customer.nr> sh:name "has number" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Customer.nr> ;
+  sh:datatype xsd:integer ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/shop/Customer-Customer.email> sh:name "has email" ;
+  sh:path <http://example.org/shop/Customer.email> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/shop/Customer-Customer.joined> sh:name "joined on" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Customer.joined> ;
+  sh:datatype xsd:date ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
+
+<http://example.org/shop/Customer-Customer.credit> sh:name "has credit" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Customer.credit> ;
+  sh:datatype xsd:decimal ;
+  sh:nodeKind sh:Literal ;
+  sh:order 4 .
+
+<http://example.org/shop/Customer-Customer.vip> sh:name "is a VIP" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Customer.vip> ;
+  sh:datatype xsd:boolean ;
+  sh:nodeKind sh:Literal ;
+  sh:order 5 .
+
+<http://example.org/shop/Customer-Customer.lives_at> sh:path <http://example.org/shop/Customer.lives_at> ;
+  sh:class <http://example.org/shop/CustomerLivesAt> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 6 .
+
+<http://example.org/shop/Customer-Customer.bought> sh:path <http://example.org/shop/Customer.bought> ;
+  sh:class <http://example.org/shop/CustomerBought> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 7 .
+
+<http://example.org/shop/Customer-Customer.rated> sh:path <http://example.org/shop/Customer.rated> ;
+  sh:class <http://example.org/shop/CustomerRated> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 8 .
+
+<http://example.org/shop/Product> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/Product-Product.sku> ;
+  sh:targetClass <http://example.org/shop/Product> .
+
+<http://example.org/shop/Product-Product.sku> sh:name "has sku" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Product.sku> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/shop/Store> a sh:NodeShape ;
+  sh:closed true ;
+  sh:ignoredProperties ( rdf:type ) ;
+  sh:property <http://example.org/shop/Store-Store.code> ;
+  sh:targetClass <http://example.org/shop/Store> .
+
+<http://example.org/shop/Store-Store.code> sh:name "has code" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/shop/Store.code> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
