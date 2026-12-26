@@ -47,4 +47,34 @@ ossie-nvidia-auto-ontology import -i tpcds.auto_ontology.yaml -o tpcds.semantic_
 and the same import for `sales`. To update them, run the converter from a newer commit and change
 the commit above.
 
+`converters/shacl/` holds the unchanged output of the SHACL converter of the same commit
+(`shacl/`, apache-ossie-shacl 0.1.0, with neverblink-linkml 0.19.3, and the `ossie` submodule at
+its commit, `7a4b0845ecfd11ffbbe1d23cc086398debf96a61`), which `scripts/compare_pyshacl.py`
+checks `validate()` against.
+
+- `<name>.shapes.ttl` and `<name>.closed.shapes.ttl`: the shapes of `examples/<name>.ontology.yaml`,
+  open and closed, for `flights`, `people` and `sap_business_partner`, each made with the
+  `schema_id` `http://example.org/<name>/`.
+- `shop.shapes.ttl` and `shop.closed.shapes.ttl`: the shapes of `shop.ontology.yaml`, the same way.
+  `shop.ontology.yaml` is EdgeCase's own, the ontology of `tests/test_ossie_materialize.py`, for
+  its links of values and its link among three entities.
+
+Each is made, in an environment with the converter installed, with
+
+```python
+from pathlib import Path
+
+from ossie_ontology.parser import OssieParser
+from ossie_shacl import OssieToShaclConverter
+
+spec = OssieParser.load_data(Path("examples/flights.ontology.yaml"))
+shapes = OssieToShaclConverter.convert_spec(
+    spec, schema_id="http://example.org/flights/", closed=False
+)
+```
+
+and `closed=True` for the closed shapes. With `--converter-python`, the Python of that
+environment, `scripts/compare_pyshacl.py` makes them all again and says whether they're still the
+same. To update them, run the converter from a newer commit and change the commits above.
+
 [converters]: https://github.com/apache/ossie-converters/tree/fb84844e4a24c2db009b94573c3584e628661fc1
