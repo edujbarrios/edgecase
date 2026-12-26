@@ -271,6 +271,44 @@ def test_a_relationship_node_lacks_a_role():
     ]
 
 
+def test_a_link_lacks_a_value():
+    # A struct without a field, an edge without the attribute of a role, and the node of a
+    # link without its value, none of which materialize() makes
+    graph = ec.materialize(
+        shop_mapping(CUSTOMERS, ORDERS),
+        {"CUSTOMER": customers(), "ORDERS": orders()},
+        ontology=SHOP,
+    )
+    graph.set_node_attrs("lives_at", [[{"city": "Rome", "zip": None}]], nodes=["Customer:2"])
+    graph.add_edge("Customer:2", "Product:p1", rel="bought")
+    rated = labeled(graph, "Customer.rated:")[0]
+    graph.set_node_attrs("stars", None, nodes=[rated])
+    rows = found(graph, SHOP, "rule", "declared", "node", "source", "message")
+    assert rows == [
+        (
+            "endpoint",
+            "Customer.lives_at",
+            "Customer:2",
+            None,
+            "has a link of Customer.lives_at with no zip, a String",
+        ),
+        (
+            "endpoint",
+            "Customer.bought",
+            None,
+            "Customer:2",
+            "links a Customer to Product:p1 with no quantity, an Integer",
+        ),
+        (
+            "endpoint",
+            "Customer.rated",
+            rated,
+            None,
+            "is a link of Customer.rated with no stars, an Integer",
+        ),
+    ]
+
+
 # =============================================================================
 # The constraints of requires
 # =============================================================================

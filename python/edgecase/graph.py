@@ -84874,8 +84874,9 @@ class Graph:
         rules, in the `rule` column, are these:
 
         - `endpoint`: an edge of a relationship leads to an entity that isn't of the role's
-          concept, or comes from a node that doesn't have the relationship, or the node of a
-          link among several entities lacks the edge to one of them.
+          concept, or comes from a node that doesn't have the relationship, or a link lacks the
+          object of one of its roles (an edge of the node of a link among several entities, or a
+          value in a struct, in an edge's attributes or in that node's).
         - `multiplicity`: an object has more than one value of a `ManyToOne` relationship (more
           than one of its last role, for the same others), or a value of a `OneToOne`
           relationship belongs to more than one object.

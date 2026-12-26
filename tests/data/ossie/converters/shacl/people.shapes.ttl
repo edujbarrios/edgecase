@@ -1,0 +1,95 @@
+PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+<http://example.org/people/Department> a sh:NodeShape ;
+  sh:property <http://example.org/people/Department-Department.code> , <http://example.org/people/Department-Department.name> ;
+  sh:targetClass <http://example.org/people/Department> .
+
+<http://example.org/people/Department-Department.code> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/Department.code> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/people/Department-Department.name> sh:name "is named" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/Department.name> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/people/Employee> a sh:NodeShape ;
+  rdfs:comment "A person employed by the company, current or former." ;
+  sh:property <http://example.org/people/Employee-Employee.nr> , <http://example.org/people/Employee-Employee.status> , <http://example.org/people/Employee-Employee.works_in> , <http://example.org/people/Employee-Employee.reports_to> , <http://example.org/people/Employee-Employee.reports_up_to> ;
+  sh:targetClass <http://example.org/people/Employee> .
+
+<http://example.org/people/Employee-Employee.nr> sh:name "is identified by" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/Employee.nr> ;
+  sh:datatype xsd:string ;
+  sh:nodeKind sh:Literal ;
+  sh:order 1 .
+
+<http://example.org/people/Employee-Employee.status> sh:name "has employment status" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/Employee.status> ;
+  sh:in ( <http://example.org/people/EmploymentStatus.ACTIVE> <http://example.org/people/EmploymentStatus.ON_LEAVE> <http://example.org/people/EmploymentStatus.TERMINATED> ) ;
+  sh:order 2 .
+
+<http://example.org/people/Employee-Employee.works_in> sh:maxCount 1 ;
+  sh:path <http://example.org/people/Employee.works_in> ;
+  sh:class <http://example.org/people/Department> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 3 .
+
+<http://example.org/people/Employee-Employee.reports_to> sh:description """Direct reporting line. Employee plays both roles, so the second role is named `manager`; expressions refer to the two roles as `Employee` and `manager`.
+""" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/Employee.reports_to> ;
+  sh:class <http://example.org/people/Employee> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 4 .
+
+<http://example.org/people/Employee-Employee.reports_up_to> sh:description """The management chain: the direct manager, that manager's manager, and so on up to the top of the organization. Derived, not mapped.
+""" ;
+  sh:path <http://example.org/people/Employee.reports_up_to> ;
+  sh:class <http://example.org/people/Employee> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 5 .
+
+<http://example.org/people/ExitEvent> a sh:NodeShape ;
+  rdfs:comment """The record that an employee left the company. Identified by who left and when, so an employee who leaves, is rehired, and leaves again has two exit events.
+""" ;
+  sh:property <http://example.org/people/ExitEvent-ExitEvent.employee> , <http://example.org/people/ExitEvent-ExitEvent.exit_date> , <http://example.org/people/ExitEvent-ExitEvent.regrettable> ;
+  sh:targetClass <http://example.org/people/ExitEvent> .
+
+<http://example.org/people/ExitEvent-ExitEvent.employee> sh:name "records the exit of" ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/ExitEvent.employee> ;
+  sh:class <http://example.org/people/Employee> ;
+  sh:nodeKind sh:BlankNodeOrIRI ;
+  sh:order 1 .
+
+<http://example.org/people/ExitEvent-ExitEvent.exit_date> sh:name "took effect on" ;
+  sh:description "Last day of employment." ;
+  sh:minCount 1 ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/ExitEvent.exit_date> ;
+  sh:datatype xsd:date ;
+  sh:nodeKind sh:Literal ;
+  sh:order 2 .
+
+<http://example.org/people/ExitEvent-ExitEvent.regrettable> sh:name "is a regrettable exit" ;
+  sh:description """Unary flag: holds for exits the company would have preferred to avoid. Populated by a filtered referent expression in people.mapping.yaml.
+""" ;
+  sh:maxCount 1 ;
+  sh:path <http://example.org/people/ExitEvent.regrettable> ;
+  sh:datatype xsd:boolean ;
+  sh:nodeKind sh:Literal ;
+  sh:order 3 .
