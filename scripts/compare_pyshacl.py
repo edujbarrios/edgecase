@@ -524,21 +524,7 @@ def sap_business_partner(shapes: Shapes) -> None:
         "values too long, and a category of no member",
         graph(country="GERMANY", category="9"),
     )
-    # The sales areas' customers are nodes of their own, Customer:1001 beside
-    # BusinessPartner:1001, the same partner by its nr
-    compare(
-        shapes,
-        "sales areas, too long an organization",
-        graph(areas=2, org="10100"),
-        only=[
-            *(
-                ("validate", "identifier", "Customer", node, UNIQUE)
-                for node in ["BusinessPartner:1001", "BusinessPartner:1002"]
-                + ["Customer:1001", "Customer:1002"]
-            ),
-            ("validate", "multiplicity", "BusinessPartner.nr", None, UNIQUE),
-        ],
-    )
+    compare(shapes, "sales areas, too long an organization", graph(areas=2, org="10100"))
 
 
 def shop(shapes: Shapes) -> None:
