@@ -381,6 +381,30 @@ def test_read_obo_sources(tmp_path):
         assert ec.read_obo(compress(data)) == expected
 
 
+def test_read_obo_url_user_agent(monkeypatch):
+    requests = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return CELL_DEATH.read_bytes()
+
+    def urlopen(request):
+        requests.append(request)
+        return Response()
+
+    monkeypatch.setattr("edgecase.obo.urlopen", urlopen)
+    url = "https://example.org/cell_death.obo"
+    assert ec.read_obo(url) == ec.read_obo(CELL_DEATH)
+    assert requests[0].full_url == url
+    assert requests[0].get_header("User-agent") == f"edgecase/{ec.__version__}"
+
+
 def test_read_obo_empty():
     assert ec.read_obo("\n") == {"header": {}, "terms": [], "typedefs": [], "instances": []}
 

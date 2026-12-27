@@ -1,0 +1,355 @@
+---
+title: Tables to a knowledge graph
+guide-section: "Case studies"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import sys
+
+import great_docs as gd
+
+sys.path.insert(0, "_case_studies")
+from charts import hbar, show, table
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+In [Ambiguous joins](ambiguous-joins.qmd) the data were rows in tables. An
+[Apache Ossie](https://ossie.apache.org) *ontology* describes the things that those rows are about,
+the flights, aircraft, carriers, and airports, how they relate, and the rules they keep, and a
+*mapping* says which rows become which things. This case study builds a knowledge graph from the
+same six tables by a mapping, finds the faults planted in a copy of them with the ontology's rules,
+adds the facts that the rules imply, and writes the graph out as RDF.
+[Ontologies and semantic models](ontologies.qmd) describes each of the methods in full.
+
+## From rows to things
+
+EdgeCase ships Ossie's flights example, and [`materialize()`](../reference/materialize.qmd) runs its
+mapping on the tables of [`flights_tables()`](../reference/flights_tables.qmd) to build the
+*instance graph*:
+
+```{python}
+import textwrap
+
+import edgecase as ec
+import polars as pl
+
+MAPPING = ec.ossie_example("flights.mapping")
+ONTOLOGY = ec.ossie_example("flights.ontology")
+
+tables = ec.flights_tables(2000, seed=7)
+flights = ec.materialize(MAPPING, tables)
+flights
+```
+
+```{python}
+#| echo: false
+counts = (
+    flights.get_node_df()
+    .group_by(concept=pl.col("type").list.first())
+    .len()
+    .sort("len", "concept", descending=[True, False])
+)
+rows = list(counts.iter_rows())
+show(
+    hbar(
+        [(concept, n, f"{concept}: {n:,} nodes") for concept, n in rows],
+        "Nodes of the instance graph, by concept",
+        "nodes",
+        digits=0,
+        left=140,
+        value_fmt=lambda v: f"{v:,}",
+    ),
+    table(["Concept", "Nodes"], [(concept, f"{n:,}") for concept, n in rows]),
+)
+```
+
+Each node is labeled by its concept and its identifier (`Airport:BOS`, `City:(Boston, MA)`), and a
+thing that several tables describe is merged into one node. An airport is a route's origin, has
+runways, and has its own row, and it's one node, with all three tables in its `sources`:
+
+```{python}
+flights.get_node_df().filter(label="Airport:BOS").select(
+    "label", "type", "name", "latitude", "longitude", "sources"
+)
+```
+
+Thirty flights give a graph small enough to draw:
+
+```{python}
+small = ec.materialize(MAPPING, ec.flights_tables(30))
+nodes = small.get_node_df().with_columns(concept=pl.col("type").list.first())
+small.set_node_attrs(
+    "concept", nodes["concept"].to_list(), nodes=nodes["id"].to_list()
+)
+keep = nodes.filter(
+    pl.col("concept").is_in(["Flight", "Route", "Airport", "Aircraft", "Carrier"])
+)
+small.subgraph(keep["id"].to_list()).plot(
+    color_by="concept",
+    label_by="label",
+    max_labels=12,
+    node_size=10,
+    seed=1,
+    height=520,
+)
+```
+
+## Questions in the ontology's terms
+
+The node labels are the ontology's concepts and the edges its relationships, so a
+[Cypher](cypher.qmd) query with [`match()`](../reference/Graph.match.qmd) reads like the domain:
+flights take a route, which departs from an airport.
+
+```{python}
+flights.match(
+    "MATCH (f:Flight)-[:route]->(:Route)-[:departure]->(a:Airport) "
+    "RETURN a.code AS airport, count(f) AS flights, "
+    "avg(f.departure_delay) AS mean_delay "
+    "ORDER BY mean_delay DESC LIMIT 5"
+)
+```
+
+No join is written, and none can be wrong. A route's departure airport and its destination are two
+relationships, so the ambiguity of the origin and the destination can't arise.
+
+## The ontology catches what the tables can't
+
+Next, a messy copy of the tables. As in [Ambiguous joins](ambiguous-joins.qmd), six aircraft are
+listed under a new carrier in the `AIRCRAFT` snapshot, and there are two ordinary typos besides:
+Boston's latitude keyed as 142.3656, and a cancellation coded `W`.
+
+```{python}
+moves = {
+    "N103DD": "WN",
+    "N104UE": "AA",
+    "N145BT": "DL",
+    "N101AB": "UA",
+    "N147WV": "B6",
+    "N146AU": "AS",
+}
+messy = dict(tables)
+messy["AIRCRAFT"] = tables["AIRCRAFT"].with_columns(
+    carrier_code=pl.col("tail_nr").replace_strict(
+        moves, default=pl.col("carrier_code")
+    )
+)
+messy["AIRPORT"] = tables["AIRPORT"].with_columns(
+    latitude=pl.when(pl.col("code") == "BOS").then(142.3656).otherwise("latitude")
+)
+first_cancelled = tables["FLIGHT"].filter("cancelled")["id"][0]
+messy["FLIGHT"] = tables["FLIGHT"].with_columns(
+    cancel_code=pl.when(pl.col("id") == first_cancelled)
+    .then(pl.lit("W"))
+    .otherwise("cancel_code")
+)
+
+violations = ec.materialize(MAPPING, messy).validate(ONTOLOGY)
+violations.group_by("rule", "constraint").len().sort(
+    "len", "constraint", descending=[True, False]
+)
+```
+
+None of these is an error to the tables, and no foreign key is broken.
+[`validate()`](../reference/Graph.validate.qmd) finds each one as a broken rule of the ontology: a
+latitude is at most 90, a cancellation code is one of A to D, and a flight is operated by the
+carrier of the aircraft that flies it. Each row says what's wrong in the ontology's terms:
+
+```{python}
+first = violations.unique("constraint", keep="first", maintain_order=True)
+for row in first.iter_rows(named=True):
+    where = row["node"] or f"{row['source']} -> {row['target']}"
+    constraint = textwrap.fill(row["constraint"], 84, subsequent_indent="  ")
+    message = textwrap.fill(row["message"], 84, subsequent_indent="  ")
+    print(f"{where}\n  {constraint}\n  {message}\n")
+```
+
+```{python}
+#| echo: false
+#| output: asis
+operated = violations.filter(pl.col("constraint") == "Flight.operated_by(Aircraft.carrier)")
+print(
+    "The last rule is the one that the two analysts of the joins case study tripped over. The "
+    f"ontology says that the two carriers must agree, so the {operated.height} flights on the "
+    "transferred aircraft are flagged, every one of them:"
+)
+```
+
+```{python}
+#| echo: false
+by_tail = (
+    operated.group_by(aircraft=pl.col("target"))
+    .len()
+    .sort("len", "aircraft", descending=[True, False])
+)
+flown = (
+    tables["FLIGHT"]
+    .group_by("tail_nr")
+    .len()
+    .with_columns(aircraft="Aircraft:" + pl.col("tail_nr"))
+)
+by_tail = by_tail.join(
+    flown.select("aircraft", flights="len"), on="aircraft", maintain_order="left"
+)
+rows = list(by_tail.iter_rows(named=True))
+show(
+    hbar(
+        [
+            (
+                r["aircraft"].split(":")[1],
+                r["len"],
+                f"{r['aircraft']}\n{r['len']} flagged flights of {r['flights']} it flew\n"
+                f"now listed under {moves[r['aircraft'].split(':')[1]]}",
+            )
+            for r in rows
+        ],
+        "Flights whose operator isn't their aircraft's carrier, by aircraft",
+        "flagged flights",
+        digits=0,
+        left=90,
+    ),
+    table(
+        ["Aircraft", "Flagged flights", "Flights flown"],
+        [(r["aircraft"], r["len"], r["flights"]) for r in rows],
+    ),
+)
+```
+
+The messages are written to be read by a person, or to be handed back to the program or the
+language model that made the data, as in
+[Checking an LLM's knowledge graph](llm-knowledge-graph.qmd). With `closed=True`, `validate()` also
+reports anything that the ontology doesn't declare at all, such as an edge added by hand:
+
+```{python}
+checked = ec.materialize(MAPPING, tables)
+checked.add_edge("Flight:0000001", "Airport:SEA", rel="departs_from")
+checked.validate(ONTOLOGY, closed=True).select("rule", "message")
+```
+
+## Deriving what the rules imply
+
+An ontology can define a concept or a relationship by a rule. Here two are added to the flights
+ontology: a flight *departs from* the airport that its route departs from, and a *delayed flight*
+is one that left more than an hour late. [`derive()`](../reference/Graph.derive.qmd) adds the nodes'
+types and the edges that follow:
+
+```{python}
+#| warning: false
+ontology = ec.read_ossie(ONTOLOGY)
+flight = next(
+    concept for concept in ontology["concepts"] if concept["name"] == "Flight"
+)
+flight["relationships"].append(
+    {
+        "name": "departs_from",
+        "roles": [{"concept": "Airport"}],
+        "multiplicity": "ManyToOne",
+        "verbalizes": ["{Flight} departs from {Airport}"],
+        "derived_by": ["Flight.route.departure(Airport)"],
+    }
+)
+ontology["concepts"].append(
+    {
+        "name": "DelayedFlight",
+        "type": "EntityType",
+        "extends": ["Flight"],
+        "description": "A flight that left more than an hour late",
+        "derived_by": ["Flight.departure_delay > 60"],
+    }
+)
+
+derived = flights.derive(ontology)
+delayed = derived.match(
+    "MATCH (f:DelayedFlight)-[:departs_from]->(a:Airport) "
+    "RETURN a.code AS airport, count(f) AS delayed ORDER BY delayed DESC LIMIT 10"
+)
+delayed
+```
+
+```{python}
+#| echo: false
+rows = list(delayed.iter_rows())
+show(
+    hbar(
+        [
+            (airport, n, f"{airport}: {n} flights left more than an hour late")
+            for airport, n in rows
+        ],
+        "Delayed flights (a derived concept) by the airport they depart from (a derived edge)",
+        "delayed flights",
+        digits=0,
+        left=80,
+    ),
+    table(["Airport", "Delayed flights"], rows),
+)
+```
+
+The query uses a concept and a relationship that no table has. (The flights ontology also has four
+rules that average the delays, which `derive()` doesn't evaluate, and it warns about them; the
+warning is hidden here.) Each derived fact is marked
+`derived=True`, and the derived graph still keeps every rule of the ontology:
+
+```{python}
+derived.validate(ontology, closed=True).height
+```
+
+## The ontology, in sentences
+
+[`verbalize()`](../reference/Graph.verbalize.qmd) writes the ontology out in its own readings, for a
+domain expert to check without reading YAML, or for a prompt:
+
+```{python}
+concepts = ec.from_ossie(ontology)
+for sentence in concepts.verbalize().filter(concept="Flight")["sentence"].head(14):
+    print(sentence)
+```
+
+## Out to RDF
+
+[`to_rdf()`](../reference/to_rdf.qmd) writes the instance graph as RDF, here as Turtle, for a
+triple store or a SHACL validator. Giving each concept a namespace under the base turns the labels
+into prefixed names, so that `Flight:0000001` stays `Flight:0000001` in the Turtle:
+
+```{python}
+#| warning: false
+one = derived.subgraph(
+    [derived.get_id_from_label("Flight:0000001")]
+    + derived.get_successors("Flight:0000001")
+)
+base = "https://example.org/flights/"
+prefixes = {label.split(":")[0] for label in one.get_node_df()["label"]}
+turtle = ec.to_rdf(
+    one, base=base, prefixes={name: f"{base}{name}/" for name in prefixes}
+)
+print(turtle[: turtle.rfind("\n\n", 0, 1600)] + "\n\n…")
+```
+
+RDF triples have no attributes, so the edges' `sources` and `derived` are left out, with a warning,
+hidden here. [`from_rdf()`](../reference/from_rdf.qmd) reads the Turtle back into a graph with the
+same nodes and edges:
+
+```{python}
+back = ec.from_rdf(turtle)
+
+
+def edges(graph):
+    return (
+        graph.get_edge_df(labels=True).select("source", "target", "rel")
+        .sort("rel", "source", "target")
+    )
+
+
+same = edges(back).equals(edges(one))
+print(f"{back.count_nodes()} nodes, {back.count_edges()} edges, same edges: {same}")
+edges(back)
+```
+
+## What the ontology adds
+
+The rules live in one place, the ontology, and every graph is checked against them: one built from
+tables, as here, one that a language model extracted, or one read from RDF. Each violation names
+its rule and the node or edge that broke it, in words, and the rules that derive new facts come
+from the same document. The tables alone couldn't have told you that hundreds of flights are
+linked to an aircraft that their carrier doesn't own.

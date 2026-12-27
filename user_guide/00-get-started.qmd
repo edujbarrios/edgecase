@@ -139,6 +139,11 @@ the first few are familiar.
   [other libraries](other-libraries.qmd), and [summary tables](tables.qmd).
 - **Specialized topics** cover [multiplex networks](multiplex.qmd),
   [network biology](network-biology.qmd), and [spreading and robustness](spreading.qmd).
+- **Case studies** each start from a problem and work through it:
+  [ambiguous joins](ambiguous-joins.qmd) in a warehouse,
+  [tables to a knowledge graph](tables-to-knowledge-graph.qmd),
+  [checking an LLM's knowledge graph](llm-knowledge-graph.qmd), and
+  [the Gene Ontology](gene-ontology.qmd).
 
 Each page links to the [API reference](../reference/index.qmd) for the methods it uses, where every
 parameter is documented in full.
