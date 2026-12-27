@@ -30136,15 +30136,20 @@ class Graph:
         [Matrices and spectra](../user-guide/spectral.qmd#what-the-spectrum-reveals) compares the
         karate club with the exactly bipartite Southern Women network.
         """
+        # A bipartite graph has no odd closed walks, so it scores exactly 1, which the
+        # eigenvalues give only to within rounding
+        use = self._use_weights(weighted)
+        exact = not self.is_directed() and self._graph.is_bipartite()
         if nodes is None:
-            value = rust.spectral_bipartivity_value(self._graph, self._use_weights(weighted))
+            value = 1.0 if exact else rust.spectral_bipartivity_value(self._graph, use)
         else:
-            ids, cosh, exp = rust.exp_cosh_diagonals(self._graph, self._use_weights(weighted))
-            pos = {n: i for i, n in enumerate(ids)}
-            value = {}
-            for n in nodes:
-                nid = self._resolve_node_id(n, auto_create=False)
-                value[nid] = cosh[pos[nid]] / exp[pos[nid]]
+            ids = [self._resolve_node_id(n, auto_create=False) for n in nodes]
+            if exact:
+                value = dict.fromkeys(ids, 1.0)
+            else:
+                order, cosh, exp = rust.exp_cosh_diagonals(self._graph, use)
+                pos = {n: i for i, n in enumerate(order)}
+                value = {nid: cosh[pos[nid]] / exp[pos[nid]] for nid in ids}
         if self._recording_depth == 0:
             self._record_step(
                 KIND_QUERY,
@@ -83977,6 +83982,7 @@ class Graph:
         check_reachability : Every pair of datasets a query must join, and whether it reaches.
         join_path : The one path from one dataset to another, or an error.
         audit_semantic_model : The ambiguous pairs, islands and other findings of a model.
+        join_trees : Not to be confused with this: joins rooted trees under a new root.
 
         Notes
         -----
@@ -105153,6 +105159,7 @@ class Graph:
         --------
         from_nested_tuple : Build a rooted tree from its shape.
         to_nested_tuple : Encode the shape of the joined tree.
+        join_tree : Not to be confused with this: the joins of a query of a semantic model.
 
         Examples
         --------
