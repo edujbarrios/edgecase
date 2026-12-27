@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong>Fast, friendly graph analysis for Python.</strong><br>
-  A Rust core, Polars tables, Cypher queries and over 700 graph methods in one chainable API.
+  A Rust core, Polars tables, Cypher queries and over 750 graph methods in one chainable API.
 </p>
 
 <p align="center">
@@ -37,8 +37,8 @@
     src="https://www.repostatus.org/badges/latest/active.svg"
     alt="Project status: Active"></a>
   <a href="#tested-and-validated"><img
-    src="https://img.shields.io/badge/tests-15%2C000%2B-7c3aed?logo=pytest&logoColor=white"
-    alt="Over 15,000 tests"></a>
+    src="https://img.shields.io/badge/tests-18%2C000%2B-7c3aed?logo=pytest&logoColor=white"
+    alt="Over 18,000 tests"></a>
   <a href="https://github.com/astral-sh/ruff"><img
     src="https://img.shields.io/badge/linter-Ruff-d7ff64?logo=ruff&logoColor=black"
     alt="Linted with Ruff"></a>
@@ -62,7 +62,7 @@
 
 <p align="center">
   <a href="https://rich-iannone.github.io/edgecase/reference/"><img
-    src="https://img.shields.io/badge/graph_methods-700%2B-0f766e" alt="Over 700 graph methods"></a>
+    src="https://img.shields.io/badge/graph_methods-750%2B-0f766e" alt="Over 750 graph methods"></a>
   <a href="https://rich-iannone.github.io/edgecase/user-guide/generators.html"><img
     src="https://img.shields.io/badge/generators-85-0f766e" alt="85 graph generators"></a>
   <a href="https://rich-iannone.github.io/edgecase/user-guide/cypher.html"><img
@@ -116,16 +116,20 @@
   aggregation, `ORDER BY`, variable-length paths and `shortestPath`) and returns a DataFrame.
 - **Select, then act.** Choose nodes or edges by pattern, degree, centrality or neighborhood, and
   then set attributes, delete, traverse or take a subgraph of just that selection.
-- **Over 700 methods.** Paths, centrality, over a dozen community detection methods, flows,
+- **Over 750 methods.** Paths, centrality, over a dozen community detection methods, flows,
   cuts, matching, coloring, isomorphism, spectral methods, DAGs, motifs, 85 graph generators,
   and toolkits for network biology and spreading processes.
+- **Ontologies and semantic models.** Read [Apache Ossie](https://ossie.apache.org) semantic
+  models and ontologies, plan a query's joins, build a knowledge graph from tables with
+  `materialize()`, and check it against its ontology with `validate()`. OBO ontologies such as
+  the Gene Ontology, GAF annotations and RDF come in too.
 - **Publication-ready pictures.** `plot()` draws a self-contained SVG in light or dark themes,
   with nodes colored and sized by any attribute. A WebGL viewer, for exploring graphs of
   hundreds of thousands of edges in 2D or 3D, is one argument away. See
   [Explore it in 3D](#explore-it-in-3d).
-- **Every method illustrated.** 709 methods have their own diagram showing what they compute
+- **Every method illustrated.** 746 methods have their own diagram showing what they compute
   on a small example (see the [gallery](#every-method-illustrated)).
-- **Validated.** Over 15,000 tests, including cross-checks against NetworkX and property-based
+- **Validated.** Over 18,000 tests, including cross-checks against NetworkX and property-based
   tests. See [Tested and validated](#tested-and-validated).
 
 ## Installation
@@ -138,7 +142,8 @@ pip install edgecase
 
 EdgeCase runs on Python 3.10 and later, on macOS, Linux and Windows, with prebuilt wheels for
 each, so no Rust toolchain is needed. The optional extras are `networkx` (conversion and
-validation), `bio` (SciPy and scikit-learn for the network biology methods), `dev` and `all`:
+validation), `bio` (SciPy and scikit-learn for the network biology methods), `rdf` (rdflib, for
+the RDF formats beyond Turtle and N-Triples), `dev` and `all`:
 
 ```bash
 pip install "edgecase[networkx]"
@@ -438,7 +443,10 @@ betweenness: 52% of the grid still connected after losing 5% of substations
 - **Network biology:** propagate signals from seed genes with `random_walk_with_restart()` and
   `heat_diffusion()`, measure drug–disease `network_proximity()` (including the separation
   measure of Menche et al.), build co-expression modules with `soft_threshold_power()` and
-  `topological_overlap()`, and test them with `module_annotation_enrichment()`.
+  `topological_overlap()`, and test them with `module_annotation_enrichment()`. With the Gene
+  Ontology and its annotations, `term_enrichment()` finds the terms a gene set is enriched for,
+  `term_similarity()` and `item_similarity()` measure semantic similarity, and `map_to_slim()`
+  maps annotations to a GO slim.
 - **Spreading and resilience:** `influence_maximization()` picks seed nodes for the widest
   spread, `voterank()` finds spreaders, and `node_percolation()`, `edge_percolation()` and
   `percolation_threshold_analysis()` find where a network falls apart.
@@ -452,7 +460,7 @@ betweenness: 52% of the grid still connected after losing 5% of substations
 ## Every method, illustrated
 
 Nearly every method's documentation opens with a diagram of what it computes on a small
-graph. There are 709 of them, each in a light and a dark version. A few:
+graph. There are 746 of them, each in a light and a dark version. A few:
 
 <p align="center">
   <picture>
@@ -558,15 +566,17 @@ fast, and every task's answer is checked against NetworkX's and igraph's.
 
 ## Tested and validated
 
-- **Over 14,900 Python tests and 350 Rust tests**, in 228 Python test files.
-- **Cross-checked against NetworkX**: 87 of those files compare results with NetworkX on the
-  same graphs.
+- **Over 18,000 Python tests and 360 Rust tests**, in 274 Python test files.
+- **Cross-checked against NetworkX**: over 110 of those files compare results with NetworkX on
+  the same graphs.
+- **Cross-checked for ontologies**: join planning against Ossie's compliance suite, `validate()`
+  against pySHACL, and the Gene Ontology methods against goatools.
 - **Property-based tests** with [Hypothesis](https://hypothesis.readthedocs.io), which generate
   random graphs and Cypher queries and check invariants that must always hold.
 
 ## Works with what you have
 
-EdgeCase has 28 readers (`from_*()`) and 28 writers (`to_*()`):
+EdgeCase has 36 readers (`from_*()`) and 32 writers (`to_*()`):
 
 | Kind            | Formats                                                                                   |
 | :-------------- | :---------------------------------------------------------------------------------------- |
@@ -574,6 +584,7 @@ EdgeCase has 28 readers (`from_*()`) and 28 writers (`to_*()`):
 | Arrays & frames | NumPy, SciPy sparse, Pandas (edge lists and adjacency), Polars (native)                    |
 | Graph files     | GraphML, GEXF, GML, DOT, Pajek, LEDA, graph6, sparse6, SIF, TSV edge lists, Matrix Market (read), LaTeX/TikZ (write) |
 | Structured data | Cypher (`CREATE` statements), node-link and adjacency JSON, tree data, dicts of dicts and lists, adjacency lists |
+| Ontologies      | Ossie semantic models and ontologies (YAML or JSON), OBO, RDF (Turtle and N-Triples; more with the `rdf` extra), GAF annotations (read) |
 
 ```python
 import networkx as nx
@@ -687,7 +698,8 @@ passes, with a few tests marked as expected failures, each with its reason (in
 | Similarity and isomorphism | `is_isomorphic()`, `subgraph_isomorphisms()`, `weisfeiler_lehman_graph_hash()`, `graph_edit_distance()`, `simrank_similarity()`, `adamic_adar_index()` |
 | DAGs and trees            | `topological_generations()`, `dag_longest_path()`, `transitive_reduction()`, `immediate_dominators()`, `minimum_spanning_tree()`, `steiner_tree()`, `tree_decomposition()` |
 | Spectral                  | `laplacian_matrix()`, `adjacency_spectrum()`, `fiedler_vector()`, `algebraic_connectivity()`, `spectral_bisection()`, `magnetic_laplacian_matrix()` |
-| Building graphs           | 85 generators (`add_gnp_graph()`, `add_lfr_graph()`, `add_smallworld_graph()`, ...), 20 bundled datasets, set operations, products and `from_cypher()` |
+| Ontologies                | `supertypes()`, `concept_hierarchy()`, `verbalize()`, `validate()`, `derive()`, `join_path()`, `join_tree()`, `audit_ontology()`, `term_enrichment()`, `term_similarity()` |
+| Building graphs           | 85 generators (`add_gnp_graph()`, `add_lfr_graph()`, `add_smallworld_graph()`, ...), 23 datasets, set operations, products and `from_cypher()` |
 | Plotting                  | `plot()` (static SVG, or the WebGL viewer for interactive and large graphs), `plot_traversal()`, `play()`, and 13 `layout_*()` methods |
 
 </details>
@@ -695,9 +707,9 @@ passes, with a few tests marked as expected failures, each with its reason (in
 ## Documentation
 
 The [documentation site](https://rich-iannone.github.io/edgecase/) has a User Guide of more
-than 30 chapters (from building graphs to Cypher, communities, plotting, network biology and
-spreading processes), a glossary, and a reference page for every method, nearly all with a
-diagram.
+than 30 chapters (from building graphs to Cypher, ontologies, communities, plotting, network
+biology and spreading processes), a glossary, and a reference page for every method, nearly all
+with a diagram.
 
 ## Stability
 
