@@ -51,6 +51,12 @@ measures how alike two terms or two genes are, finds the terms that a list of ge
 in, and maps annotations to a slim of broad terms. It also reads and writes RDF, in which many
 ontologies are published.
 
+The case studies put these methods to work on whole problems: finding
+[ambiguous joins](ambiguous-joins.qmd) in a warehouse, building and checking a
+[knowledge graph from tables](tables-to-knowledge-graph.qmd) and
+[one that a language model extracted](llm-knowledge-graph.qmd), and analyzing the human genes
+with the whole of [the Gene Ontology](gene-ontology.qmd).
+
 ## Ossie documents
 
 [`ossie_example()`](../reference/ossie_example.qmd) gives the path of one of the example's
