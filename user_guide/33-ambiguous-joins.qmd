@@ -1,0 +1,403 @@
+---
+title: Ambiguous joins
+guide-section: "Case studies"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import sys
+
+import great_docs as gd
+
+sys.path.insert(0, "_case_studies")
+from charts import dumbbell, hbar, show, table
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+*Which carrier has the worst departure delays?* In a warehouse of flights, the question has two
+answers, and the query that gives the wrong one runs without an error. This case study shows how
+that happens, and how an [Apache Ossie](https://ossie.apache.org) semantic model finds the problem
+before any query runs, refuses the ambiguous join, and gives the joins of each query once the model
+says what it means. [Ontologies and semantic models](ontologies.qmd) describes each of the methods
+used here in full.
+
+The warehouse has six tables, of flights, aircraft, carriers, routes, airports, and runways, which
+[`flights_tables()`](../reference/flights_tables.qmd) makes, here with 2,000 flights. One thing
+about them is easy to miss: the `AIRCRAFT` table is a snapshot, of who owns each aircraft today,
+and six aircraft have changed hands since their flights were flown:
+
+```{python}
+import edgecase as ec
+import polars as pl
+
+tables = ec.flights_tables(2000, seed=7)
+moves = {
+    "N103DD": "WN",
+    "N104UE": "AA",
+    "N145BT": "DL",
+    "N101AB": "UA",
+    "N147WV": "B6",
+    "N146AU": "AS",
+}
+tables["AIRCRAFT"] = tables["AIRCRAFT"].with_columns(
+    carrier_code=pl.col("tail_nr").replace_strict(
+        moves, default=pl.col("carrier_code")
+    )
+)
+{name: table.height for name, table in tables.items()}
+```
+
+## Two joins, two answers
+
+`FLIGHT` and `AIRCRAFT` both have a `carrier_code` column, so a flight can be joined to a carrier
+in two ways: by its own carrier, or by the carrier of the aircraft that flew it. Two analysts each
+take one, and neither join has a mistake that the data can show:
+
+```{python}
+flight, aircraft, carrier = tables["FLIGHT"], tables["AIRCRAFT"], tables["CARRIER"]
+
+by_flight = (
+    flight.join(carrier, left_on="carrier_code", right_on="code")
+    .group_by(carrier="name")
+    .agg(mean_delay=pl.mean("dep_delay"), flights=pl.len())
+)
+by_aircraft = (
+    flight.join(aircraft, on="tail_nr", suffix="_aircraft")
+    .join(
+        carrier, left_on="carrier_code_aircraft", right_on="code", suffix="_carrier"
+    )
+    .group_by(carrier="name_carrier")
+    .agg(mean_delay=pl.mean("dep_delay"), flights=pl.len())
+)
+both = by_flight.join(by_aircraft, on="carrier", suffix="_via_aircraft")
+both.sort("carrier").with_columns(pl.selectors.float().round(2))
+```
+
+```{python}
+#| echo: false
+rows = sorted(both.iter_rows(named=True), key=lambda r: -r["mean_delay"])
+show(
+    dumbbell(
+        [
+            (
+                r["carrier"],
+                r["mean_delay"],
+                r["mean_delay_via_aircraft"],
+                f"{r['carrier']}\nby the flight's carrier\n{r['mean_delay']:.1f} min, "
+                f"{r['flights']} flights",
+                f"{r['carrier']}\nby the aircraft's carrier\n"
+                f"{r['mean_delay_via_aircraft']:.1f} min, {r['flights_via_aircraft']} flights",
+            )
+            for r in rows
+        ],
+        ("the flight's carrier", "the aircraft's carrier"),
+        "Mean departure delay of each carrier, by the two joins",
+        "minutes",
+    ),
+    table(
+        ["Carrier", "Delay (flight's carrier)", "Flights", "Delay (aircraft's carrier)", "Flights"],
+        [
+            (
+                r["carrier"],
+                f"{r['mean_delay']:.2f}",
+                r["flights"],
+                f"{r['mean_delay_via_aircraft']:.2f}",
+                r["flights_via_aircraft"],
+            )
+            for r in rows
+        ],
+    ),
+)
+```
+
+```{python}
+#| echo: false
+#| output: asis
+worst = both.sort("mean_delay", descending=True)["carrier"][0]
+worst_via_aircraft = both.sort("mean_delay_via_aircraft", descending=True)["carrier"][0]
+print(
+    f"The first analyst finds that **{worst}** has the worst delays, and the second that "
+    f"**{worst_via_aircraft}** has. Each number is right for its own question, the carrier that "
+    "operated each flight or the one that owns its aircraft today, but nothing in the tables says "
+    "which question was asked."
+)
+```
+
+The same warehouse has a second trap. A query of the flights from each airport that also joins the
+runways, to show each airport's longest runway, say, counts every flight once for each runway of
+its airport:
+
+```{python}
+routed = flight.join(tables["ROUTE"], left_on="route_id", right_on="id")
+counted = routed.group_by(airport="orig_airport_code").len("flights")
+with_runways = (
+    routed.join(
+        tables["RUNWAY"], left_on="orig_airport_code", right_on="airport_code"
+    )
+    .group_by(airport="orig_airport_code")
+    .len("flights_with_runways")
+)
+fan_out = counted.join(with_runways, on="airport")
+fan_out = fan_out.sort("flights_with_runways", "airport", descending=[True, False])
+fan_out
+```
+
+```{python}
+#| echo: false
+rows = list(fan_out.head(8).iter_rows(named=True))
+show(
+    hbar(
+        [
+            (
+                r["airport"],
+                r["flights_with_runways"] / r["flights"],
+                f"{r['airport']}: {r['flights']} flights,\ncounted as "
+                f"{r['flights_with_runways']} once the runways are joined",
+            )
+            for r in rows
+        ],
+        "How many times each flight is counted once the runways are joined",
+        "times counted",
+        left=80,
+        value_fmt=lambda v: f"{v:.0f}×",
+    ),
+    table(
+        ["Airport", "Flights", "Counted with runways"],
+        [(r["airport"], r["flights"], r["flights_with_runways"]) for r in rows],
+    ),
+)
+```
+
+## The semantic model finds both
+
+A semantic model writes down the warehouse's datasets and the relationships by which they join.
+Here is the model as the warehouse has it, with a primary key for each dataset and a relationship
+for each join that the tables' columns imply:
+
+```{python}
+import copy
+
+
+def joins(name, source, target, column, key):
+    return {
+        "name": name,
+        "from": source,
+        "to": target,
+        "from_columns": [column],
+        "to_columns": [key],
+    }
+
+
+model = ec.read_ossie(ec.ossie_example("flights.semantic_model"))
+keys = {
+    "AIRPORT": ["code"],
+    "CARRIER": ["code"],
+    "AIRCRAFT": ["tail_nr"],
+    "ROUTE": ["id"],
+    "FLIGHT": ["id"],
+    "RUNWAY": ["airport_code", "designator"],
+}
+for dataset in model["datasets"]:
+    dataset["primary_key"] = keys[dataset["name"]]
+model["relationships"] = [
+    joins("runway_airport", "RUNWAY", "AIRPORT", "airport_code", "code"),
+    joins("aircraft_carrier", "AIRCRAFT", "CARRIER", "carrier_code", "code"),
+    joins("flight_carrier", "FLIGHT", "CARRIER", "carrier_code", "code"),
+    joins("flight_aircraft", "FLIGHT", "AIRCRAFT", "tail_nr", "tail_nr"),
+    joins("flight_route", "FLIGHT", "ROUTE", "route_id", "id"),
+    joins("route_origin", "ROUTE", "AIRPORT", "orig_airport_code", "code"),
+    joins("route_destination", "ROUTE", "AIRPORT", "dest_airport_code", "code"),
+]
+```
+
+[`from_ossie()`](../reference/from_ossie.qmd) reads the model into its relationship graph, with a
+node for each dataset and an edge for each relationship, from the dataset on its many side to the
+one on its one side:
+
+```{python}
+datasets = ec.from_ossie(model)
+datasets.plot(
+    label_by="label",
+    edge_label_by="name",
+    seed=3,
+    width=680,
+    height=380,
+    node_size=14,
+)
+```
+
+From the model alone, with no data read and no query run,
+[`join_paths()`](../reference/Graph.join_paths.qmd) finds the two ways from a flight to a carrier,
+and [`join_path()`](../reference/Graph.join_path.qmd), which gives the one path that a query would
+take, refuses to choose between them:
+
+```{python}
+datasets.join_paths("FLIGHT", "CARRIER")
+```
+
+```{python}
+import textwrap
+
+try:
+    datasets.join_path("FLIGHT", "CARRIER")
+except ec.JoinPathError as error:
+    print(textwrap.fill(str(error), 84))
+```
+
+[`audit_semantic_model()`](../reference/Graph.audit_semantic_model.qmd) checks the whole model at
+once. It finds the carriers' two paths, the same problem with the airports, as a route has both an
+origin and a destination, and the runways, which no flight reaches:
+
+```{python}
+datasets.audit_semantic_model().select("kind", "severity", "datasets", "message")
+```
+
+## Naming the roles
+
+The fix is to give each role a dataset of its own on the same table: `ORIGIN` and `DESTINATION`
+are both the airports, and `OWNER` is the carriers as an aircraft's owner. A query must then say
+which carrier it means. The model gets a metric too, the mean departure delay of the flights:
+
+```{python}
+fixed = copy.deepcopy(model)
+by_name = {dataset["name"]: dataset for dataset in fixed["datasets"]}
+for name, table_name in [
+    ("ORIGIN", "AIRPORT"),
+    ("DESTINATION", "AIRPORT"),
+    ("OWNER", "CARRIER"),
+]:
+    fixed["datasets"].append({**copy.deepcopy(by_name[table_name]), "name": name})
+fixed["relationships"] = [
+    joins("runway_airport", "RUNWAY", "AIRPORT", "airport_code", "code"),
+    joins("aircraft_owner", "AIRCRAFT", "OWNER", "carrier_code", "code"),
+    joins("flight_carrier", "FLIGHT", "CARRIER", "carrier_code", "code"),
+    joins("flight_aircraft", "FLIGHT", "AIRCRAFT", "tail_nr", "tail_nr"),
+    joins("flight_route", "FLIGHT", "ROUTE", "route_id", "id"),
+    joins("route_origin", "ROUTE", "ORIGIN", "orig_airport_code", "code"),
+    joins("route_destination", "ROUTE", "DESTINATION", "dest_airport_code", "code"),
+]
+by_name["FLIGHT"]["metrics"] = [
+    {"name": "mean_delay", "expression": {"sql": "AVG(dep_delay)"}}
+]
+
+roles = ec.from_ossie(fixed)
+roles.audit_semantic_model().filter(pl.col("severity") != "info").select(
+    "kind", "datasets", "message"
+)
+```
+
+No ambiguous path is left. What the audit still reports is true of the model: the runways and the
+airports they belong to are an island that no flight reaches. That also stops the second trap.
+[`check_reachability()`](../reference/Graph.check_reachability.qmd) checks a query before it runs,
+that its metric's dataset reaches every dataset that the query groups by, by steps that never
+join one row to many:
+
+```{python}
+roles.check_reachability(
+    dimensions=["ORIGIN.city_nm", "CARRIER.name", "OWNER.name", "RUNWAY.length"],
+    metrics="FLIGHT.mean_delay",
+)
+```
+
+The delay by runway length is refused, with the specification's code `E_NO_PATH`, where the query
+of the tables counted flights two, three, and four times over.
+
+## From the join tree to a query
+
+For a query that passes, [`join_tree()`](../reference/Graph.join_tree.qmd) gives the joins that
+answer it, each with the columns to join on:
+
+```{python}
+roles.join_tree(
+    dimensions=["ORIGIN.city_nm", "CARRIER.name"],
+    metrics="FLIGHT.mean_delay",
+    filters="FLIGHT.cancelled = FALSE",
+)
+```
+
+That's enough to build the query mechanically. Here `query()` joins the tables along the tree, with
+each column named by its dataset, so that the origin's `code` and the carrier's are kept apart, and
+evaluates the metric's SQL with Polars's `pl.sql_expr()`:
+
+```{python}
+import re
+
+warehouse = {
+    dataset["source"]: tables[dataset["name"]] for dataset in model["datasets"]
+}
+
+
+def query(model, dimensions, metric, filters=None):
+    tree = ec.from_ossie(model).join_tree(
+        dimensions=dimensions, metrics=metric, filters=filters
+    )
+    source = {dataset["name"]: dataset["source"] for dataset in model["datasets"]}
+
+    def columns(name):
+        return warehouse[source[name]].lazy().select(pl.all().name.prefix(f"{name}."))
+
+    def qualified(sql):
+        return re.sub(r"\b([A-Z_]+)\.(\w+)", r'"\1.\2"', sql)
+
+    home, name = metric.split(".")
+    frame = columns(home)
+    for step in tree.filter(pl.col("source").is_not_null()).iter_rows(named=True):
+        frame = frame.join(
+            columns(step["target"]),
+            how="left",
+            left_on=[
+                f"{step['source']}.{column}" for column in step["source_columns"]
+            ],
+            right_on=[
+                f"{step['target']}.{column}" for column in step["target_columns"]
+            ],
+        )
+    if filters:
+        frame = frame.filter(pl.sql_expr(qualified(filters)))
+    metrics = next(d for d in model["datasets"] if d["name"] == home)["metrics"]
+    sql = next(m for m in metrics if m["name"] == name)["expression"]["sql"]
+    sql = re.sub(r"\((\w+)\)", rf"({home}.\1)", sql)
+    return (
+        frame.group_by(dimensions)
+        .agg(pl.sql_expr(qualified(sql)).alias(metric))
+        .collect()
+    )
+```
+
+The question now has two answers with names, by the carrier that operated each flight and by the
+one that owns its aircraft today, and each comes from the one path its name implies:
+
+```{python}
+operated = query(fixed, ["CARRIER.name"], "FLIGHT.mean_delay")
+owned = query(fixed, ["OWNER.name"], "FLIGHT.mean_delay")
+operated.rename({"CARRIER.name": "carrier", "FLIGHT.mean_delay": "operated_by"}).join(
+    owned.rename({"OWNER.name": "carrier", "FLIGHT.mean_delay": "owned_by_today"}),
+    on="carrier",
+).sort("operated_by", descending=True).with_columns(pl.selectors.float().round(2))
+```
+
+A query of two dimensions joins along two branches of the tree, to the origin through the route
+and to the carrier from the flight itself:
+
+```{python}
+query(
+    fixed,
+    ["ORIGIN.city_nm", "CARRIER.name"],
+    "FLIGHT.mean_delay",
+    filters="FLIGHT.cancelled = FALSE",
+).sort("FLIGHT.mean_delay", descending=True).with_columns(
+    pl.col("FLIGHT.mean_delay").round(1)
+)
+```
+
+## What the model adds
+
+The tables hold every fact the two analysts needed, but not what their columns mean, so a join that
+answers another question looks like any other join. The semantic model says it once, for every
+query: the ambiguity is found from the model, before any data is read, `join_path()` and
+`check_reachability()` refuse what can't be answered with the specification's own error codes, and
+`join_tree()` gives the joins of what can be answered as data, ready to build a query from. An AI
+assistant writing queries can ask the same questions over MCP, as
+[Checking an LLM's knowledge graph](llm-knowledge-graph.qmd#serving-the-checks-over-mcp) shows.
