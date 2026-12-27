@@ -21,7 +21,7 @@ import re
 import warnings
 from pathlib import Path
 from typing import Any, Optional, Union
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from edgecase._arguments import check_module, user_stacklevel
 from edgecase.graph import Graph
@@ -341,7 +341,11 @@ def _text(source: Union[str, bytes, Path], kind: str = "an OBO file") -> str:
     if isinstance(source, bytes):
         data = source
     elif isinstance(source, str) and re.match(r"(?i)(?:https?|ftp|file)://", source):
-        with urlopen(source) as response:
+        from edgecase import __version__
+
+        # Some servers, the Gene Ontology's among them, refuse urllib's own User-Agent
+        request = Request(source, headers={"User-Agent": f"edgecase/{__version__}"})
+        with urlopen(request) as response:
             data = response.read()
     elif isinstance(source, (str, Path)):
         data = Path(source).read_bytes()
