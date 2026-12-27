@@ -83982,6 +83982,7 @@ class Graph:
         check_reachability : Every pair of datasets a query must join, and whether it reaches.
         join_path : The one path from one dataset to another, or an error.
         audit_semantic_model : The ambiguous pairs, islands and other findings of a model.
+        join_trees : Not to be confused with this: joins rooted trees under a new root.
 
         Notes
         -----
@@ -105158,6 +105159,7 @@ class Graph:
         --------
         from_nested_tuple : Build a rooted tree from its shape.
         to_nested_tuple : Encode the shape of the joined tree.
+        join_tree : Not to be confused with this: the joins of a query of a semantic model.
 
         Examples
         --------
