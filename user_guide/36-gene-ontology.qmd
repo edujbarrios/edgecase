@@ -1,0 +1,315 @@
+---
+title: The Gene Ontology
+guide-section: "Case studies"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import math
+import sys
+
+import great_docs as gd
+
+sys.path.insert(0, "_case_studies")
+from charts import hbar, heatmap, show, table
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+The ontologies of biology are much bigger than the flights ontology of the other case studies, with
+fewer kinds of rule. The [Gene Ontology](https://geneontology.org) (GO) describes what genes do in
+about 40,000 terms, and its annotations say which genes have which terms. This case study reads
+the whole of GO and the annotations of the human genes, then goes from a list of genes to what they
+have in common by enrichment, groups genes by the similarity of their terms, and sums them up with
+a GO slim. [Ontologies and semantic models](ontologies.qmd#obo-ontologies) describes each of the
+methods on a small piece of GO.
+
+The files are the GO Consortium's release of 5 August 2026, read from its archive when this page is
+built. The Gene Ontology and its annotations are the work of the Gene Ontology Consortium, under the
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) license, and the Consortium's
+[citation policy](https://geneontology.org/docs/go-citation-policy/) says how to cite them.
+
+## The ontology is a graph
+
+[`from_obo()`](../reference/from_obo.qmd) reads the OBO file that GO comes in, from a path or a URL,
+into a graph with a node for each term:
+
+```{python}
+import edgecase as ec
+import polars as pl
+
+RELEASE = "https://release.geneontology.org/2026-08-05"
+
+go = ec.from_obo(f"{RELEASE}/ontology/go-basic.obo")
+print(go.count_nodes(), "terms,", go.count_edges(), "edges")
+go.get_edge_df().group_by("rel").len().sort("len", "rel", descending=[True, False])
+```
+
+`is_a` becomes `EXTENDS`, the same edge that an Ossie ontology uses, so the same methods walk both.
+[`supertypes()`](../reference/Graph.supertypes.qmd) gives the terms that *defense response to
+virus* is a kind of:
+
+```{python}
+term = "GO:0051607"
+names = go.get_node_df().select(term="label", name="name")
+names.filter(pl.col("term").is_in(go.supertypes(term)))
+```
+
+```{python}
+#| echo: false
+up = [term] + go.supertypes(term)
+tree = go.subgraph([go.get_id_from_label(label) for label in up])
+
+# Lay the terms out in rows, each one row below its lowest parent
+edges = tree.get_edge_df(labels=True)
+parents = {label: edges.filter(pl.col("source") == label)["target"].to_list() for label in up}
+depth = {}
+
+
+def layer(label):
+    if label not in depth:
+        depth[label] = 1 + max((layer(parent) for parent in parents[label]), default=-1)
+    return depth[label]
+
+
+x = {}
+for level in sorted({layer(label) for label in up}):
+    row = sorted(
+        (label for label in up if depth[label] == level),
+        key=lambda label: sum(x[p] for p in parents[label]) / max(1, len(parents[label])),
+    )
+    for i, label in enumerate(row):
+        x[label] = (i - (len(row) - 1) / 2) * 1.5
+nodes = tree.get_node_df()
+ids = nodes["id"].to_list()
+tree.set_node_attrs("pos", [(x[label], -depth[label] * 0.5) for label in nodes["label"]], nodes=ids)
+tree.set_node_attrs(
+    "term", ["the term" if label == term else "a supertype" for label in nodes["label"]], nodes=ids
+)
+tree.plot(layout="pos", color_by="term", label_by="name", height=520, node_size=12)
+```
+
+That shape matters for everything below. By the *true-path rule*, a gene annotated to *defense
+response to virus* is annotated to every term above it too.
+
+## Annotations
+
+[`read_gaf()`](../reference/read_gaf.qmd) reads the GO Consortium's annotation file of the human
+genes. Here the annotations are the biological-process terms of each gene, by its symbol:
+
+```{python}
+gaf = ec.read_gaf(f"{RELEASE}/annotations/gaf/HUMAN-uniprot.gaf.gz")
+annotations = (
+    gaf.filter(pl.col("aspect") == "P")
+    .select(item="db_object_symbol", term="term")
+    .unique()
+)
+print(
+    f"{gaf.height:,} annotations; {annotations.height:,} pairs of a gene and a "
+    f"process for {annotations['item'].n_unique():,} genes"
+)
+```
+
+## Enrichment: what do these genes have in common?
+
+An experiment finds 23 genes switched on after a viral infection. What are they doing?
+[`term_enrichment()`](../reference/Graph.term_enrichment.qmd) tests each term for more of the study
+genes than chance would give, by a hypergeometric test against all the annotated genes, with a
+Benjamini–Hochberg correction:
+
+```{python}
+study = [
+    "STAT1", "STAT2", "IRF9", "IRF7", "ISG15", "MX1", "MX2", "OAS1", "OAS2",
+    "OAS3", "OASL", "IFIT1", "IFIT2", "IFIT3", "IFI6", "IFI44", "RSAD2", "RIGI",
+    "IFIH1", "BST2", "HERC5", "USP18", "XAF1",
+]
+enriched = go.term_enrichment(study, annotations).join(
+    names, on="term", how="left", maintain_order="left"
+)
+enriched.select(
+    "term",
+    "name",
+    "study_count",
+    "population_count",
+    pl.col("fold_enrichment").round(1),
+    "p_adjusted",
+).head(5)
+```
+
+```{python}
+#| echo: false
+top = enriched.head(14)
+
+
+def short(name):
+    return name if len(name) <= 46 else name[:44] + "…"
+
+
+show(
+    hbar(
+        [
+            (
+                short(r["name"]),
+                -math.log10(r["p_adjusted"]),
+                f"{r['term']} {r['name']}\n{r['study_count']} of 23 study genes, "
+                f"{r['population_count']:,} of all genes\nfold enrichment "
+                f"{r['fold_enrichment']:.1f}\nadjusted p {r['p_adjusted']:.1e}",
+            )
+            for r in top.iter_rows(named=True)
+        ],
+        "Most enriched biological processes for the 23 genes",
+        "−log₁₀ adjusted p",
+        digits=0,
+        left=360,
+    ),
+    table(
+        ["Term", "Name", "Study genes", "All genes", "Fold", "Adjusted p"],
+        [
+            (
+                r["term"],
+                r["name"],
+                r["study_count"],
+                r["population_count"],
+                f"{r['fold_enrichment']:.1f}",
+                f"{r['p_adjusted']:.1e}",
+            )
+            for r in top.iter_rows(named=True)
+        ],
+    ),
+)
+```
+
+The answer is clear: an antiviral response. But the list also shows the true-path rule at work, as
+*response to biotic stimulus* and *response to external stimulus* rank high only because they sit
+above the specific terms. [`information_content()`](../reference/Graph.information_content.qmd)
+measures how specific each term is, from how rarely it's annotated, and picks out the informative
+ones among the significant:
+
+```{python}
+ic = go.information_content(annotations).select("term", "information_content")
+(
+    enriched.filter(pl.col("p_adjusted") < 1e-10)
+    .join(ic, on="term")
+    .sort("information_content", "name", descending=[True, False])
+    .select(
+        "name",
+        "study_count",
+        pl.col("fold_enrichment").round(1),
+        "p_adjusted",
+        pl.col("information_content").round(2),
+    )
+    .head(6)
+)
+```
+
+## Similarity: which genes do the same things?
+
+Two genes are similar when their terms are, and two terms are similar when they share a specific
+ancestor. [`item_similarity()`](../reference/Graph.item_similarity.qmd) combines the two, here by
+Lin's measure and the best-match average, for the genes of four pathways:
+
+```{python}
+groups = [
+    ("Interferon", ["STAT1", "IRF7", "ISG15", "MX1", "OAS1", "IFIT1", "RSAD2"]),
+    ("Cell cycle", ["CDK1", "CCNB1", "PLK1", "AURKB", "BUB1"]),
+    ("Apoptosis", ["CASP3", "CASP8", "BAX", "BID"]),
+    ("Hormone", ["INS", "GCG", "PCSK1"]),
+]
+genes = [gene for _, members in groups for gene in members]
+similarity = go.item_similarity(genes, annotations, method="lin")
+similarity.head(3)
+```
+
+```{python}
+#| echo: false
+lookup = {(a, b): v for a, b, v in similarity.rows()}
+
+
+def value(a, b):
+    return 1.0 if a == b else lookup.get((a, b), lookup.get((b, a), 0.0))
+
+
+def mean(pairs):
+    pairs = list(pairs)
+    return sum(value(a, b) for a, b in pairs) / len(pairs)
+
+
+within = {
+    name: mean((a, b) for i, a in enumerate(members) for b in members[i + 1 :])
+    for name, members in groups
+}
+between = {
+    (first, second): mean((a, b) for a in dict(groups)[first] for b in dict(groups)[second])
+    for first, second in [
+        ("Interferon", "Cell cycle"),
+        ("Interferon", "Apoptosis"),
+        ("Cell cycle", "Apoptosis"),
+    ]
+}
+show(
+    heatmap(
+        genes, value, groups, "Lin similarity of the genes' biological processes", "similarity"
+    ),
+    table(["Gene"] + genes, [[a] + [f"{value(a, b):.2f}" for b in genes] for a in genes]),
+)
+```
+
+```{python}
+#| echo: false
+#| output: asis
+three = [within[name] for name in ("Interferon", "Cell cycle", "Apoptosis")]
+print(
+    "The pathways come out as blocks along the diagonal, from the annotations and the shape of "
+    "the ontology alone. The mean similarity within the interferon, cell cycle, and apoptosis "
+    f"groups is {min(three):.2f} to {max(three):.2f}, and between them "
+    f"{min(between.values()):.2f} to {max(between.values()):.2f}. The apoptosis genes sit a little "
+    f"closer to the interferon genes ({between['Interferon', 'Apoptosis']:.2f}) than to the cell "
+    f"cycle genes ({between['Cell cycle', 'Apoptosis']:.2f}), which fits, as both respond to a "
+    f"cell under attack. The hormone genes make the weakest block ({within['Hormone']:.2f}), as "
+    "insulin, glucagon, and the enzyme that processes them share fewer process terms than the "
+    "members of a signaling pathway."
+)
+```
+
+## Slims: the big picture
+
+For a summary, a *slim* maps each annotation up to a short list of broad terms.
+[`map_to_slim()`](../reference/Graph.map_to_slim.qmd) does it with the generic GO slim that
+[`go_slim()`](../reference/go_slim.qmd) gives, here counting the genes of each group under each
+broad term:
+
+```{python}
+slim = go.map_to_slim(annotations.filter(pl.col("item").is_in(genes)), ec.go_slim())
+group_of = pl.DataFrame(
+    [(gene, name) for name, members in groups for gene in members],
+    schema=["item", "group"],
+    orient="row",
+)
+counts = (
+    slim.join(names, on="term")
+    .join(group_of, on="item")
+    .pivot(on="group", index="name", values="item", aggregate_function="len")
+    .fill_null(0)
+)
+(
+    counts.with_columns(genes=pl.sum_horizontal(pl.exclude("name")))
+    .sort("genes", "name", descending=[True, False])
+    .select("name", *[name for name, _ in groups], "genes")
+    .head(12)
+)
+```
+
+The broad terms tell the groups apart at a glance: *defense response to other organism* belongs to
+the interferon genes, *mitotic cell cycle* to the cell cycle genes, and *programmed cell death* to
+the apoptosis genes (and one interferon gene), while *signaling* spans nearly all of them.
+
+## What a graph of GO adds
+
+The Gene Ontology is one more EdgeCase graph, so the standard GO analyses, enrichment, information
+content, semantic similarity, and slims, run in a few lines on Polars tables, and the graph's other
+methods, its subgraphs, paths, and plots, work on GO terms as on anything else. The same `EXTENDS`
+edges and `supertypes()` serve Ossie's ontologies and biology's. The propagation of the
+annotations, information content, similarity, and enrichment are checked against
+[goatools](https://github.com/tanghaibao/goatools) on the whole of GO and the human annotations,
+by a script in EdgeCase's repository, `scripts/compare_goatools.py`.
