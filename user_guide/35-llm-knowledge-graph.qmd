@@ -1,0 +1,373 @@
+---
+title: Checking an LLM's knowledge graph
+guide-section: "Case studies"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import html
+import logging
+import sys
+
+import great_docs as gd
+from IPython.display import HTML
+
+sys.path.insert(0, "_case_studies")
+from charts import hbar, show, table
+
+logging.disable(logging.INFO)
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+Language models are good at reading text into structured data, and a knowledge graph is a natural
+target. The trouble is that a model will happily invent a structure of its own, and nothing says
+when it has. This case study has Claude read an operations log into a graph, checks the graph
+against the flights ontology of [Tables to a knowledge graph](tables-to-knowledge-graph.qmd), and
+hands the violations back until there are none. Then it serves the same checks to an assistant
+over MCP.
+
+## The log and the loop
+
+Here is an evening's operations log, with four flights and the usual mess of real text: an
+overnight flight, a cancellation, a delay, and a wet lease, in which an aircraft and crew of one
+airline fly another airline's flight. The calls to Claude (`claude-sonnet-5`) were made once and
+recorded in a JSON file next to this page, with the log, the system prompts, and the graph of each
+round, so that the page renders the same every time:
+
+```{python}
+import json
+
+import edgecase as ec
+import polars as pl
+
+ONTOLOGY = ec.ossie_example("flights.ontology")
+
+with open("_case_studies/llm_rounds.json") as file:
+    record = json.load(file)
+[entry["name"] for entry in record["rounds"]]
+```
+
+```{python}
+#| echo: false
+HTML(
+    '<pre style="white-space: pre-wrap; font-size: 0.85em; padding: 0.8em 1em; '
+    'border-left: 3px solid var(--bs-border-color, #ccc);">'
+    f"{html.escape(record['log'])}</pre>"
+)
+```
+
+The model replies with JSON, a list of nodes, each with a label, its types, and its properties,
+and a list of edges between the labels. `build()` makes a graph of it, with the dates and
+date-times turned into values, and `feedback()` writes the violations as the next prompt:
+
+```{python}
+import datetime as dt
+import re
+
+DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?$")
+DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def value(text):
+    if isinstance(text, str) and DATETIME.match(text):
+        return dt.datetime.fromisoformat(text.replace(" ", "T"))
+    if isinstance(text, str) and DATE.match(text):
+        return dt.date.fromisoformat(text)
+    return text
+
+
+def build(data):
+    graph = ec.Graph(directed=True)
+    for node in data["nodes"]:
+        types = node.get("type") or []
+        types = [types] if isinstance(types, str) else types
+        properties = {
+            key: value(item)
+            for key, item in (node.get("properties") or {}).items()
+            if key not in ("label", "type")
+        }
+        graph.add_node(label=node["label"], type=types, **properties)
+    for edge in data["edges"]:
+        graph.add_edge(
+            edge["source"], edge["target"], rel=edge["rel"], auto_create_nodes=True
+        )
+    return graph
+
+
+def feedback(violations):
+    lines = []
+    for row in violations.iter_rows(named=True):
+        where = row["node"] or (
+            f"{row['source']} -> {row['target']}"
+            if row["source"]
+            else row["declared"]
+        )
+        rule = f" ({row['constraint']})" if row["constraint"] else ""
+        lines.append(f"- {where}: {row['rule']}{rule}: {row['message']}")
+    return (
+        "The graph breaks the ontology in these ways:\n"
+        + "\n".join(lines)
+        + "\n\nFix them, keeping to the log, and reply with the whole corrected "
+        "graph as JSON."
+    )
+```
+
+Round 1 was a single call with a plain prompt. The loop that made the others is short, and it isn't
+run here, as the rounds are read from the record:
+
+```{python}
+#| eval: false
+import anthropic
+
+client = anthropic.Anthropic()
+
+
+def ask(system, messages):
+    reply = client.messages.create(
+        model="claude-sonnet-5", max_tokens=8000, system=system, messages=messages
+    )
+    text = reply.content[0].text
+    return text, json.loads(text[text.find("{") : text.rfind("}") + 1])
+
+
+messages = [{"role": "user", "content": record["log"]}]
+for attempt in range(6):
+    text, data = ask(record["system"]["ontology"], messages)
+    violations = build(data).validate(ONTOLOGY, closed=True)
+    if violations.height == 0:
+        break
+    messages += [
+        {"role": "assistant", "content": text},
+        {"role": "user", "content": feedback(violations)},
+    ]
+```
+
+## Round 1: no ontology
+
+Asked only for "a knowledge graph" of the log, in the JSON shape, the model makes a sensible graph
+of its own design:
+
+```{python}
+print(record["system"]["plain"])
+```
+
+```{python}
+graphs = [build(entry["graph"]) for entry in record["rounds"]]
+plain = graphs[0]
+plain.get_edge_df(labels=True).select("source", "rel", "target")
+```
+
+It's a plausible graph, but not the flights ontology's.
+[`validate()`](../reference/Graph.validate.qmd), with `closed=True` so that anything the ontology
+doesn't declare is reported too, counts the ways:
+
+```{python}
+violations = plain.validate(ONTOLOGY, closed=True)
+violations.group_by("rule").len().sort("len", "rule", descending=[True, False])
+```
+
+Each violation comes with a message. A few of them:
+
+```{python}
+#| echo: false
+import textwrap
+
+picks = pl.concat(
+    [
+        violations.filter(pl.col("rule") == rule).head(n)
+        for rule, n in [("endpoint", 1), ("identifier", 1), ("datatype", 1), ("undeclared", 2)]
+    ]
+    + [
+        violations.filter(pl.col("constraint").str.contains("scheduled_arrival", literal=True)),
+        violations.filter(pl.col("constraint").str.contains("COUNT", literal=True)),
+    ]
+)
+for row in picks.iter_rows(named=True):
+    where = row["node"] or row["source"] or row["declared"] or "(whole graph)"
+    print(
+        textwrap.fill(
+            f"{row['rule']:<11} {where}: {row['message']}", 84, subsequent_indent=" " * 12
+        )
+    )
+```
+
+The model called the carriers `Airline`, gave the times as `'23:10'` and `'00:25 (+1 day)'`, and
+made up relationships such as `uses_aircraft` and `wet_leased_from`. One violation is worth a
+second look: the ontology requires a flight to be scheduled to depart before it arrives, and the
+overnight flight, with its times as strings, doesn't.
+
+## Round 2: the ontology in the prompt
+
+[`schema_text()`](../reference/Graph.schema_text.qmd) with `ontology=` describes the graph that an
+ontology declares, the same text that an MCP server or a LangChain graph store gives a model. It
+goes into the system prompt:
+
+```{python}
+schema = ec.Graph(directed=True).schema_text(ontology=ONTOLOGY)
+lines = schema.splitlines()
+print(len(lines), "lines; the first of them:\n")
+print("\n".join(line if len(line) <= 84 else line[:82] + " …" for line in lines[:24]))
+```
+
+```{python}
+guided = graphs[1]
+guided.validate(ONTOLOGY, closed=True).group_by("rule", "constraint").len().sort(
+    "constraint"
+)
+```
+
+```{python}
+#| echo: false
+#| output: asis
+left = guided.validate(ONTOLOGY, closed=True)
+print(
+    "Far better: the labels, types, and relationships are now the ontology's. The weather "
+    "cancellation became an edge to `CancelationReason:B`, the ontology's code for weather, and "
+    f"the overnight flight arrives on 14 March. {left.height} violations are left. All but one are "
+    "the latitudes and longitudes of the airports, which the ontology requires and the log never "
+    "gives. The last is the wet lease:"
+)
+```
+
+```{python}
+#| echo: false
+row = left.filter(pl.col("rule") == "requires").row(-1, named=True)
+print(
+    textwrap.fill(f"{row['source']} -> {row['target']}: {row['constraint']}: {row['message']}", 84)
+)
+```
+
+The ontology says that a flight is operated by the carrier that its aircraft belongs to, and the
+model had American operate a flight on Alaska's aircraft.
+
+## Round 3: the violations fed back
+
+The messages are written to be read, so the feedback prompt is just the list of them, here its
+first and last lines:
+
+```{python}
+#| echo: false
+lines = record["rounds"][2]["prompt"].splitlines()
+shown = lines[:4] + ["  …"] + lines[-4:]
+print("\n".join(textwrap.fill(line, 84, subsequent_indent="  ") for line in shown))
+```
+
+```{python}
+final = graphs[2]
+final.validate(ONTOLOGY, closed=True).height
+```
+
+```{python}
+#| echo: false
+counts = [
+    (entry["name"], graph.count_nodes(), graph.count_edges(), graph.validate(ONTOLOGY, closed=True))
+    for entry, graph in zip(record["rounds"], graphs)
+]
+
+
+def by_rule(found):
+    tally = found["rule"].value_counts().sort("count", "rule", descending=[True, False])
+    return "\n".join(f"{rule}: {n}" for rule, n in tally.iter_rows())
+
+
+show(
+    hbar(
+        [
+            (
+                name,
+                found.height,
+                f"{name}\n{found.height} violations\n{by_rule(found)}",
+            )
+            for name, _, _, found in counts
+        ],
+        "Violations of the flights ontology, by round",
+        "violations",
+        digits=0,
+        left=230,
+    ),
+    table(
+        ["Round", "Nodes", "Edges", "Violations"],
+        [(name, nodes, edges, found.height) for name, nodes, edges, found in counts],
+    ),
+)
+```
+
+Two things that the model did in the last round deserve a person's eye, and both show what a check
+of this kind can and can't do.
+
+It filled in the coordinates from what it knows, not from the log. They're close (Seattle-Tacoma
+at 47.45, −122.31), but they aren't in the source. If provenance matters, the rule should be
+relaxed for extraction, or the coordinates joined from a reference table.
+
+It also made Alaska the operator of the wet-leased flight. That's what a wet lease means, so the
+rule pushed the graph toward the truth, but the fact that American sold the flight is gone: the
+ontology has no relationship for a marketing carrier, so there was nowhere to put it. When a rule
+forces information out, the fix belongs in the ontology.
+
+```{python}
+nodes = final.get_node_df().with_columns(concept=pl.col("type").list.first())
+final.set_node_attrs(
+    "concept", nodes["concept"].to_list(), nodes=nodes["id"].to_list()
+)
+final.plot(
+    color_by="concept",
+    label_by="label",
+    max_labels=40,
+    node_size=11,
+    seed=4,
+    height=520,
+)
+```
+
+## Serving the checks over MCP
+
+The same checks can be handed to an assistant as tools.
+[`make_server()`](../reference/integrations.mcp.make_server.qmd) serves a graph over MCP, and given
+an ontology and a semantic model it adds tools that describe the ontology, validate the graph, and
+plan joins. Here it serves the graph of round 2, with the semantic model of the warehouse from
+[Ambiguous joins](ambiguous-joins.qmd), which a module next to these pages, `models`, builds as
+`model`, and with its roles named, as `fixed`:
+
+```{python}
+from pprint import pprint
+
+from mcp import Client
+from models import fixed, model
+
+from edgecase.integrations.mcp import make_server
+
+server = make_server(guided, ontology=ONTOLOGY, model=model)
+async with Client(server) as client:
+    tools = await client.list_tools()
+    checked = await client.call_tool("validate", {})
+    joined = await client.call_tool(
+        "join_path", {"source": "FLIGHT", "target": "CARRIER"}
+    )
+print([tool.name for tool in tools.tools][-5:])
+print(checked.structured_content["totals"])
+pprint(checked.structured_content["violations"][-1], width=84)
+print(textwrap.fill(joined.content[0].text, 84))
+```
+
+An assistant that checks its own graph gets the violations to fix, and an assistant writing a query
+that asks how to join flights to carriers is told that the join is ambiguous, with both paths
+named, before it writes a query that silently picks one. With the roles named, the same tool gives
+the one path:
+
+```{python}
+server = make_server(final, ontology=ONTOLOGY, model=fixed)
+async with Client(server) as client:
+    joined = await client.call_tool(
+        "join_path", {"source": "FLIGHT", "target": "OWNER"}
+    )
+pl.DataFrame(joined.structured_content["steps"])
+```
+
+## What the ontology adds
+
+A language model's graph is checked against the same rules as every other graph, with messages
+specific enough to hand straight back. Here two more calls took the graph to no violations, and the
+graph that came out uses the ontology's concepts, identifiers, types, and relationships, the same as
+the graph built from tables in [Tables to a knowledge graph](tables-to-knowledge-graph.qmd). Over
+MCP, an assistant gets the same checks as tools.
