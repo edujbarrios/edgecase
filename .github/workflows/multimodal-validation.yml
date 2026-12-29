@@ -1,0 +1,82 @@
+name: Multimodal validation (fork only)
+
+on:
+  push:
+    branches:
+      - ci/multimodal-validation
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: multimodal-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  multimodal:
+    if: github.repository == 'edujbarrios/edgecase'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build and install EdgeCase wheel
+        run: |
+          python -m pip install --upgrade pip maturin
+          maturin build --release --out dist
+          python -m pip install dist/*.whl pytest pytest-cov networkx ruff
+
+      - name: Check focused Python lint
+        run: ruff check python/edgecase/multimodal.py python/edgecase/__init__.py
+
+      - name: Run multimodal tests with feature coverage
+        run: |
+          python -m pytest -q tests/python/test_multimodal.py tests/python/test_multimodal_benchmark.py \
+            --cov=edgecase.multimodal --cov-report=term-missing --cov-report=xml:multimodal-coverage.xml \
+            --cov-fail-under=90 --junitxml=multimodal-tests.xml
+
+      - name: Exercise actual graph backend on synthetic pairs
+        run: |
+          python examples/multimodal_caption_benchmark.py --source synthetic --backend edgecase \
+            --count 128 --seed 42 --output synthetic-edgecase.json
+
+      - name: Install optional model dependencies (CPU)
+        run: |
+          python -m pip install "torch>=2.6" torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "transformers>=4.50,<5" "datasets>=3,<5" pillow
+
+      - name: Evaluate real Flickr8k image-caption pairs
+        run: |
+          python examples/multimodal_caption_benchmark.py --source flickr8k --backend edgecase \
+            --count 64 --batch-size 8 --seed 42 --output flickr8k-clip.json --plot flickr8k-graph.svg
+
+      - name: Publish validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: multimodal-validation-results
+          path: |
+            multimodal-tests.xml
+            multimodal-coverage.xml
+            synthetic-edgecase.json
+            flickr8k-clip.json
+            flickr8k-graph.svg
+          if-no-files-found: warn
