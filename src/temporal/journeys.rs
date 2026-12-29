@@ -920,6 +920,16 @@ impl Graph {
                 None => INF,
             },
         };
+        let gaps = self
+            .nodes
+            .values()
+            .any(|n| n.time.as_ref().is_some_and(|t| !t.gaps.is_empty()));
+        if respect_nodes && gaps {
+            return Err(PyNotImplementedError::new_err(
+                "journeys that respect node lifetimes aren't supported yet for nodes that left \
+                 and came back (as syncs record); give respect_nodes=False",
+            ));
+        }
         let mut net = Net::new(self, &config, respect_nodes);
         if gap.has_max() {
             if !net.presence {
