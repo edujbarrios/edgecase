@@ -13,7 +13,8 @@
 //! Without `max_wait`, arriving earlier never hurts, so a node's earliest arrival (or latest
 //! departure) is final when a Dijkstra-like search first reaches it, and the edges it's reached
 //! by form a tree. With `max_wait`, a later arrival can catch an edge that an earlier one
-//! misses, so the searches are over `(node, time)` states.
+//! misses, so the searches are over `(node, time)` states, and over presence spans, over
+//! intervals of times (see `presence`).
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -25,6 +26,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{bound_val, float_key, key_float, key_value, lower, upper, TimeConfig, TimeKind};
 use crate::graph::Graph;
+
+mod presence;
 
 /// No bound: a time after (or before) every key
 const INF: i128 = i128::MAX;
@@ -42,12 +45,9 @@ pub(crate) type JourneyRows = (Vec<u64>, Vec<PyObject>, Vec<u32>, Vec<u64>);
 /// departures and arrivals
 pub(crate) type JourneyHops = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<PyObject>, Vec<PyObject>);
 
-const PRESENCE_WAITS: &str = "max_wait= isn't available yet for journeys over presence spans \
-                              (span='transit' treats each span as a trip from its start to its \
-                              end)";
-const PRESENCE_FASTEST: &str = "objective='fastest' isn't available yet for journeys over \
-                                presence spans (span='transit' treats each span as a trip from its \
-                                start to its end)";
+const PRESENCE_FLOATS: &str = "max_wait= and objective='fastest' aren't available yet for \
+                               journeys over presence spans with float times and strict=True or a \
+                               min_wait=";
 
 // --- Waits ------------------------------------------------------------------------------------
 
@@ -922,10 +922,11 @@ impl Graph {
         };
         let mut net = Net::new(self, &config, respect_nodes);
         if gap.has_max() {
-            if net.presence {
-                return Err(PyNotImplementedError::new_err(PRESENCE_WAITS));
+            if !net.presence {
+                net.sort();
+            } else if !presence::takes(gap) {
+                return Err(PyNotImplementedError::new_err(PRESENCE_FLOATS));
             }
-            net.sort();
         }
         Ok((config, net, limits))
     }
@@ -950,16 +951,24 @@ impl Graph {
         let (config, net, limits) =
             self.journey_setup(start, deadline, strict, min_wait, max_wait, respect_nodes)?;
         let root = net.node(node)?;
-        let found = match forward_in_time {
-            true => forward(&net, limits, root, None),
-            false => backward(&net, limits, root, None),
+        let mut rows: Vec<Step> = if net.presence && limits.gap.has_max() {
+            match forward_in_time {
+                true => presence::forward(&net, limits, root, None, presence::Order::Arrival),
+                false => presence::backward(&net, limits, root, None),
+            }
+            .rows()
+        } else {
+            let found = match forward_in_time {
+                true => forward(&net, limits, root, None),
+                false => backward(&net, limits, root, None),
+            };
+            found
+                .first
+                .iter()
+                .filter(|&&at| at != NONE)
+                .map(|&at| found.steps[at as usize])
+                .collect()
         };
-        let mut rows: Vec<Step> = found
-            .first
-            .iter()
-            .filter(|&&at| at != NONE)
-            .map(|&at| found.steps[at as usize])
-            .collect();
         let eid = |step: &Step| net.hops[step.hop as usize].eid;
         let id = |step: &Step| net.ids[step.node as usize];
         match forward_in_time {
@@ -996,19 +1005,29 @@ impl Graph {
         let (config, net, limits) =
             self.journey_setup(start, deadline, strict, min_wait, max_wait, respect_nodes)?;
         let (s, t) = (net.node(source)?, net.node(target)?);
+        // Over presence spans with `max_wait`, the searches carry intervals of times
+        let spans = net.presence && limits.gap.has_max();
         let steps = if s == t {
             Vec::new()
         } else {
             match objective {
-                "earliest" => forward(&net, limits, s, Some(t)).chain(t, true),
-                "latest" => backward(&net, limits, t, Some(s)).chain(s, false),
-                "fewest_hops" => fewest_hops(&net, limits, s, t).unwrap_or_default(),
-                "fastest" => {
-                    if net.presence {
-                        return Err(PyNotImplementedError::new_err(PRESENCE_FASTEST));
-                    }
-                    fastest(&net, limits, s, t, config.kind).unwrap_or_default()
+                "earliest" if spans => {
+                    presence::forward(&net, limits, s, Some(t), presence::Order::Arrival).journey(t)
                 }
+                "earliest" => forward(&net, limits, s, Some(t)).chain(t, true),
+                "latest" if spans => presence::backward(&net, limits, t, Some(s)).journey(s),
+                "latest" => backward(&net, limits, t, Some(s)).chain(s, false),
+                "fewest_hops" if spans => {
+                    presence::forward(&net, limits, s, Some(t), presence::Order::Hops).journey(t)
+                }
+                "fewest_hops" => fewest_hops(&net, limits, s, t).unwrap_or_default(),
+                "fastest" if net.presence => {
+                    if !presence::takes(limits.gap) {
+                        return Err(PyNotImplementedError::new_err(PRESENCE_FLOATS));
+                    }
+                    presence::fastest(&net, limits, s, t, config.kind).unwrap_or_default()
+                }
+                "fastest" => fastest(&net, limits, s, t, config.kind).unwrap_or_default(),
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "objective={objective:?} isn't an objective"

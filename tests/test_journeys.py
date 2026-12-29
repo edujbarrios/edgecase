@@ -229,10 +229,6 @@ def test_earliest_arrival_matches_the_oracle(case):
     g, hops, life, strict, presence = build(case)
     opts = case[-1]
     kwargs = options(opts)
-    if presence and opts["max_wait"] is not None:
-        with pytest.raises(NotImplementedError, match="max_wait="):
-            g.time.earliest_arrival(opts["source"], **kwargs)
-        return
     source = g.get_id_from_label(opts["source"])
     frame = g.time.earliest_arrival(opts["source"], **kwargs)
     got = {r["id"]: (r["arrival"], r["hops"], r["via"]) for r in frame.iter_rows(named=True)}
@@ -275,10 +271,6 @@ def test_latest_departure_matches_the_oracle(case):
     g, hops, life, strict, presence = build(case)
     opts = case[-1]
     kwargs = options(opts)
-    if presence and opts["max_wait"] is not None:
-        with pytest.raises(NotImplementedError, match="max_wait="):
-            g.time.latest_departure(opts["target"], **kwargs)
-        return
     target = g.get_id_from_label(opts["target"])
     frame = g.time.latest_departure(opts["target"], **kwargs)
     assert frame.columns == ["id", "label", "departure", "hops", "via"]
@@ -305,8 +297,6 @@ def test_path_objectives_match_the_oracle(case):
     g, hops, life, strict, presence = build(case)
     opts = case[-1]
     kwargs = options(opts)
-    if presence and opts["max_wait"] is not None:
-        return
     source = g.get_id_from_label(opts["source"])
     target = g.get_id_from_label(opts["target"])
 
@@ -337,10 +327,6 @@ def test_path_objectives_match_the_oracle(case):
     else:
         assert (found.height, found["arrival"].to_list()[-1]) == expected
 
-    if presence:
-        with pytest.raises(NotImplementedError, match="fastest"):
-            g.time.path(opts["source"], opts["target"], objective="fastest", **kwargs)
-        return
     found = path("fastest")
     expected = fastest(hops, source, target, opts, strict, life)
     if expected is None:
@@ -472,15 +458,85 @@ class TestPresenceSpans:
             day + dt.timedelta(hours=3),
         ]
 
-    def test_what_isnt_available_yet(self):
-        g = self.friends()
-        with pytest.raises(NotImplementedError, match="max_wait= isn't available yet"):
-            g.time.earliest_arrival("A", max_wait=2)
-        with pytest.raises(NotImplementedError, match="objective='fastest' isn't available"):
-            g.time.path("A", "D", objective="fastest")
-        # zero-length spans are events, which can do both
-        events = graph(["A"], ["B"], s=[1], e=[1]).set_time("s", end="e")
-        assert events.time.path("A", "B", objective="fastest", max_wait=1).height == 1
+    def bouncing(self):
+        # B - C is present from 0 on, and C - D only at 50
+        return graph(
+            ["A", "B", "C"], ["B", "C", "D"], directed=False, s=[0, 0, 50], e=[2, None, 51]
+        ).set_time("s", end="e")
+
+    def test_max_wait(self):
+        g = self.bouncing()
+        # B and C keep the journey going by crossing back and forth, each within 10 of the last
+        frame = g.time.earliest_arrival("A", max_wait=10)
+        assert rows(frame, "label", "arrival", "hops", "via") == [
+            ("A", None, 0, None),
+            ("B", 0, 1, 1),
+            ("C", 0, 2, 2),
+            ("D", 50, 7, 3),
+        ]
+        path = g.time.path("A", "D", max_wait=10)
+        assert path["edge"].to_list() == [1, 2, 2, 2, 2, 2, 3]
+        assert path["departure"].to_list() == [0, 0, 10, 20, 30, 40, 50]
+        assert g.time.path("A", "D", max_wait=10, objective="fewest_hops").height == 7
+        # With no wait at all, or by 49, D is out of reach
+        assert g.time.path("A", "D", max_wait=0).height == 0
+        assert "D" not in g.time.earliest_arrival("A", max_wait=10, deadline=49)["label"]
+
+    def test_max_wait_backward(self):
+        g = self.bouncing()
+        frame = g.time.latest_departure("D", max_wait=10)
+        assert rows(frame, "label", "departure", "hops", "via") == [
+            ("D", None, 0, None),
+            ("C", 50, 1, 3),
+            ("B", 50, 2, 2),
+            ("A", 1, 7, 1),
+        ]
+        path = g.time.path("A", "D", max_wait=10, objective="latest")
+        assert path["departure"].to_list() == [1, 11, 21, 31, 41, 50, 50]
+        # Open spans with no deadline have no latest departure
+        frame = self.friends().time.latest_departure("D", max_wait=1)
+        assert rows(frame, "label", "departure", "via") == [
+            ("D", None, None),
+            ("A", None, 4),
+            ("C", 2013, 3),
+        ]
+
+    def test_fastest(self):
+        g = graph(["A", "B", "C"], ["B", "C", "D"], s=[0, 3, 10], e=[5, 8, 11]).set_time(
+            "s", end="e"
+        )
+        # Leave A as late as A - B allows, and cross B - C as late as it's present
+        fastest = g.time.path("A", "D", objective="fastest")
+        assert rows(fastest, "edge", "departure", "arrival") == [(1, 4, 4), (2, 7, 7), (3, 10, 10)]
+        assert g.time.path("A", "D")["departure"].to_list() == [0, 3, 10]
+        assert g.time.path("A", "D", objective="fastest", max_wait=3).height == 3
+        assert g.time.path("A", "D", objective="fastest", max_wait=2).height == 0
+        assert g.time.path("A", "D", objective="fastest", min_wait=1)["departure"].to_list() == [
+            4,
+            7,
+            10,
+        ]
+        # Waiting at least 4 at each node, A - B is left by 2, and the journey takes 8
+        four = g.time.path("A", "D", objective="fastest", min_wait=4)
+        assert four["departure"].to_list() == [2, 6, 10]
+        assert self.friends().time.path("A", "D", objective="fastest")["edge"].to_list() == [4]
+
+    def test_float_times(self):
+        g = graph(["A", "B"], ["B", "C"], s=[0.0, 1.5], e=[1.0, 3.0]).set_time("s", end="e")
+        # A - B is present until just before 1.0, more than 0.5 before B - C starts
+        assert g.time.earliest_arrival("A", max_wait=0.5)["label"].to_list() == ["A", "B"]
+        assert g.time.earliest_arrival("A", max_wait=0.6)["arrival"].to_list() == [None, 0.0, 1.5]
+        latest = g.time.path("A", "C", objective="latest", max_wait=0.6)
+        assert latest["departure"][0] == 2.5 - 1.5 - 2**-53
+        fastest = g.time.path("A", "C", objective="fastest")
+        assert rows(fastest, "departure") == [(1.0 - 2**-53,), (1.5,)]
+        for options in ({"min_wait": 0.1}, {"strict": True}):
+            with pytest.raises(NotImplementedError, match="float times and strict=True"):
+                g.time.earliest_arrival("A", max_wait=1.0, **options)
+            with pytest.raises(NotImplementedError, match="float times and strict=True"):
+                g.time.path("A", "C", objective="fastest", **options)
+        # Without max_wait=, the other objectives take them
+        assert g.time.path("A", "C", min_wait=0.1, strict=True).height == 2
 
 
 class TestObjectives:

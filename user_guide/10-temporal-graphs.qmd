@@ -296,6 +296,21 @@ joined Bolt in 2023. It never reached Cy, who had left Bolt before Bo arrived, n
 already left Core when the practice reached Di at Bolt. Journeys over spans aren't strict by
 default, so one can cross several spans at the same moment.
 
+With `max_wait=`, nothing keeps the practice: it's lost unless it's passed on in time. Here
+everyone, and every company, has to pass it on within a year:
+
+```{python}
+careers.time.earliest_arrival("Ann", max_wait="365d")
+```
+
+It still reaches Bolt and Di, by more hops. Bo moved to Bolt only in 2022, four years after
+joining Acme, and the practice outlasted the wait by going back and forth between Bo and Acme,
+within a year each time, as the journey that `path()` gives shows:
+
+```{python}
+careers.time.path("Ann", "Di", max_wait="365d")
+```
+
 ### Transit spans
 
 A span can instead be a *transit*, an edge that takes the whole span to cross, leaving at its
