@@ -1749,12 +1749,14 @@ class Graph:
         kind: str,
         narration: Optional[str] = None,
         edges_mutated: Optional[list] = None,
-    ):
-        """Record one step listing the nodes and edges added since `_addition_mark()` gave `mark`.
+        edges_removed: Optional[list] = None,
+    ) -> Step:
+        """Record one step listing the nodes and edges added since `_addition_mark()` gave `mark`,
+        and return it.
 
         The nodes are listed in the order they were added, by label (or ID, if unlabelled), and
         so are the edges, by the labels of their ends, and `edges_mutated` (edge IDs) lists the
-        existing edges the call changed.
+        existing edges the call changed, and `edges_removed` (pairs of labels) those it removed.
         """
         labels, added, sources, targets = self._graph._additions_since(mark)
         typecode = "I" if len(labels) <= 2**32 else "Q"
@@ -1762,7 +1764,9 @@ class Graph:
         delta = StepDelta(nodes_added=labels[:added], edges_added=pairs)
         if edges_mutated:
             delta.edges_mutated = self._edges_ends(edges_mutated)
-        self._record_step(kind, method, code, delta=delta, narration=narration)
+        if edges_removed:
+            delta.edges_removed = list(edges_removed)
+        return self._record_step(kind, method, code, delta=delta, narration=narration)
 
     def _warn_times(self, mark: tuple, range: bool = False) -> None:
         """Warn about the times of the nodes and edges added since `_addition_mark()` gave `mark`.
@@ -6660,6 +6664,11 @@ class Graph:
         end_inclusive: Any = None,
         open_end: Any = None,
         graph_name: Optional[str] = None,
+        nodes: Any = None,
+        node_key: str = "label",
+        node_time: Optional[str] = None,
+        node_end: Optional[str] = None,
+        auto_create_nodes: Optional[bool] = None,
     ) -> "Graph":
         """
         Build a graph with time from a table, or files, of events.
@@ -6690,6 +6699,12 @@ class Graph:
         where the `source=` and `target=` columns stand for the endpoints. The batches that
         `add_edges_from_df()` adds later are checked against it, and can skip or update the
         edges they repeat.
+
+        `nodes=` gives a table of the nodes, added before the edges: its `node_key=` column
+        gives their labels, which the events' endpoints name, and the others their attributes,
+        so that `node_time=` and `node_end=` can name the attributes that hold their lifetimes
+        (as in `set_time()`). Every endpoint must then be one of the nodes, unless
+        `auto_create_nodes=True`.
 
         Unlike `Graph()`, whose graphs are undirected unless `directed=True`, `from_events()`
         makes a directed graph unless `directed=False`, since an event usually goes from one
@@ -6740,6 +6755,20 @@ class Graph:
             `set_time()`. Default is `None`.
         graph_name
             A name for the graph. Default is `None`.
+        nodes
+            A table of the nodes: a Polars or pandas DataFrame, or a path to a file. Default is
+            `None`, which makes the nodes from the endpoints.
+        node_key
+            The column of `nodes=` that gives the nodes' labels. Default is `"label"`.
+        node_time
+            The attribute of the nodes that holds their starts, as in `set_time()`. Default is
+            `None`.
+        node_end
+            The attribute of the nodes that holds their ends, as in `set_time()`. Default is
+            `None`.
+        auto_create_nodes
+            Whether an endpoint that isn't one of `nodes=` is added as a node. Default is
+            `None`, which is `True` without `nodes=` and `False` with it.
 
         Returns
         -------
@@ -6751,7 +6780,10 @@ class Graph:
         ValueError
             If a column named is missing or an endpoint is null, if there are no events (or
             none in `between=`), if a file's extension is unknown, if two events have one
-            value of `key=`, or if `set_time()` raises for the times.
+            value of `key=`, if `nodes=` has a label twice, or if `set_time()` raises for the
+            times.
+        NodeNotFoundError
+            If an endpoint isn't one of `nodes=`, with `auto_create_nodes=False`.
         TypeError
             If `data` isn't a table or a path, or a time isn't one.
 
@@ -6890,6 +6922,250 @@ class Graph:
             violations=violations,
             end_inclusive=end_inclusive,
             open_end=open_end,
+            graph_name=graph_name,
+            nodes=nodes,
+            node_key=node_key,
+            node_time=node_time,
+            node_end=node_end,
+            auto_create_nodes=auto_create_nodes,
+        )
+
+    @classmethod
+    def from_snapshots(
+        cls,
+        data: Any,
+        at: str,
+        source: str = "source",
+        target: str = "target",
+        key: Union[str, Sequence[str], None] = None,
+        track: Union[str, Sequence[str], None] = None,
+        directed: bool = True,
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        start: str = "valid_from",
+        end: str = "valid_to",
+        max_ended: Optional[float] = None,
+        graph_name: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Build a graph with time from a table of snapshots of a network's state.
+
+        A network kept as its current state is often archived as snapshots: a copy of the
+        table of edges each day, month or release, stacked into one table with a column that
+        says which snapshot each row is from. `from_snapshots()` reads the snapshots in order
+        of that column and syncs a graph to each in turn, as `time.sync()` does, so that each
+        edge becomes a span from the first snapshot it's in to the first it isn't (or open, if
+        it's in the last), and an edge whose tracked values change has a version for each.
+
+        A snapshot with no rows has no place in a stacked table, so its time is skipped: the
+        edges of the snapshot before it run on to the next. For a history with empty
+        snapshots, give them to `Graph.from_sequence()` as tables.
+
+        Parameters
+        ----------
+        data
+            The snapshots: a Polars or pandas DataFrame, or a path to a file.
+        at
+            The column that says which snapshot each row is from: its time.
+        source
+            The column of the edges' sources. Default is `"source"`.
+        target
+            The column of the edges' targets. Default is `"target"`.
+        key
+            The columns that identify an edge from one snapshot to the next, as in
+            `time.sync()`. Default is `None`, for the endpoints (with `rel`, if there's a
+            `rel` column).
+        track
+            The columns whose changes make a new version of an edge, as in `time.sync()`.
+            Default is `None`, which tracks every column but the key's.
+        directed
+            Whether the graph is directed. Default is `True`.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one. A graph with weights is weighted.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        start
+            The attribute that holds the edges' starts. Default is `"valid_from"`.
+        end
+            The attribute that holds the edges' ends. Default is `"valid_to"`.
+        max_ended
+            The largest fraction of the current edges that one snapshot may end, as in
+            `time.sync()`. Default is `None`, which allows any.
+        graph_name
+            A name for the graph. Default is `None`.
+
+        Returns
+        -------
+        Graph
+            The new graph, with its time set. The build is recorded as a single step.
+
+        Raises
+        ------
+        ValueError
+            If the `at=` column is missing or has nulls, if there are no rows, or if a
+            snapshot has a key twice (or for another reason `time.sync()` raises).
+
+        See Also
+        --------
+        Graph.from_sequence : Build a graph from a list of snapshots.
+        time.sync : Sync a graph to one more snapshot.
+
+        Examples
+        --------
+        Three monthly snapshots of who's in which team:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        teams = pl.DataFrame({
+            "month": [dt.date(2024, 1, 1)] * 3 + [dt.date(2024, 2, 1)] * 3
+                     + [dt.date(2024, 3, 1)] * 2,
+            "source": ["ana", "ben", "cy", "ana", "ben", "cy", "ana", "cy"],
+            "target": ["core", "core", "web", "core", "web", "web", "core", "web"],
+        })
+        g = ec.Graph.from_snapshots(teams, at="month")
+        g.get_edge_df(labels=True)
+        ```
+
+        Ben moved to the web team in February and left in March:
+
+        ```{python}
+        g.time.at("2024-02-15").get_edge_df(labels=True)
+        ```
+        """
+        from edgecase._sync import from_snapshots
+
+        return from_snapshots(
+            cls,
+            data,
+            at,
+            source=source,
+            target=target,
+            key=key,
+            track=track,
+            directed=directed,
+            weight=weight,
+            rel=rel,
+            start=start,
+            end=end,
+            max_ended=max_ended,
+            graph_name=graph_name,
+        )
+
+    @classmethod
+    def from_sequence(
+        cls,
+        tables: Any,
+        times: Optional[Sequence] = None,
+        source: str = "source",
+        target: str = "target",
+        key: Union[str, Sequence[str], None] = None,
+        track: Union[str, Sequence[str], None] = None,
+        directed: bool = True,
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        start: str = "valid_from",
+        end: str = "valid_to",
+        max_ended: Optional[float] = None,
+        graph_name: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Build a graph with time from a sequence of snapshots of a network's state.
+
+        Like `from_snapshots()`, but with each snapshot a table of its own: a list of tables
+        with `times=` giving the time of each (by default `0`, `1`, `2`, ...), or a dict from
+        times to tables. The graph is synced to each in the order given, as `time.sync()`
+        does.
+
+        Parameters
+        ----------
+        tables
+            The snapshots, in order: a list of tables (Polars or pandas DataFrames, or paths
+            to files), or a dict from their times to them.
+        times
+            The time of each table of a list. Default is `None`, for `0`, `1`, `2`, ...
+        source
+            The column of the edges' sources. Default is `"source"`.
+        target
+            The column of the edges' targets. Default is `"target"`.
+        key
+            The columns that identify an edge from one snapshot to the next, as in
+            `time.sync()`.
+        track
+            The columns whose changes make a new version of an edge, as in `time.sync()`.
+        directed
+            Whether the graph is directed. Default is `True`.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one. A graph with weights is weighted.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        start
+            The attribute that holds the edges' starts. Default is `"valid_from"`.
+        end
+            The attribute that holds the edges' ends. Default is `"valid_to"`.
+        max_ended
+            The largest fraction of the current edges that one snapshot may end. Default is
+            `None`, which allows any.
+        graph_name
+            A name for the graph. Default is `None`.
+
+        Returns
+        -------
+        Graph
+            The new graph, with its time set. The build is recorded as a single step.
+
+        Raises
+        ------
+        ValueError
+            If there are no tables, if `times=` doesn't have one time for each, or if
+            `time.sync()` raises for one.
+        TypeError
+            If `tables` is a single table rather than a list or dict of them.
+
+        See Also
+        --------
+        Graph.from_snapshots : Build a graph from one table of snapshots.
+
+        Examples
+        --------
+        Three releases of a package's dependencies:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        releases = {
+            "1.0": pl.DataFrame({"source": ["app", "app"], "target": ["json", "http"]}),
+            "1.1": pl.DataFrame({"source": ["app", "app", "http"],
+                                 "target": ["json", "http", "tls"]}),
+            "2.0": pl.DataFrame({"source": ["app", "http"], "target": ["http", "tls"]}),
+        }
+        g = ec.Graph.from_sequence(list(releases.values()))
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase._sync import from_sequence
+
+        return from_sequence(
+            cls,
+            tables,
+            times=times,
+            source=source,
+            target=target,
+            key=key,
+            track=track,
+            directed=directed,
+            weight=weight,
+            rel=rel,
+            start=start,
+            end=end,
+            max_ended=max_ended,
             graph_name=graph_name,
         )
 

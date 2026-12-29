@@ -3,8 +3,8 @@
 use crate::algorithms::sparse_eigen::{CsrMatrix, RankOneUpdate, SymmetricOperator};
 use crate::edge_key::{KeySpec, KeyValue, Sameness};
 use crate::temporal::{
-    Derive, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes, NodeTime, TimeConfig,
-    TimeCounts, TimeIndex, TimeSpec, TimedEdges,
+    Derive, EdgeState, EdgeTime, Inclusive, JourneyHops, JourneyRows, Lifetimes, NodeKeys,
+    NodeSpans, NodeTime, TimeConfig, TimeCounts, TimeIndex, TimeSpec, TimedEdges,
 };
 use crate::utils::Seed;
 use nalgebra as na;
@@ -522,6 +522,22 @@ fn member_flows(
     best
 }
 
+/// Edges taken out of a graph by `_take_edges()`, to be put back by `_restore_edges()`: each
+/// with its position, in increasing order, and whether it was selected, with the adjacency
+/// lists of their ends as they were
+#[pyclass]
+pub struct KeptEdges {
+    edges: Vec<(usize, Edge, bool)>,
+    adjacency: Vec<(u64, Vec<u64>)>,
+}
+
+#[pymethods]
+impl KeptEdges {
+    fn __len__(&self) -> usize {
+        self.edges.len()
+    }
+}
+
 /// Main graph structure
 #[pyclass]
 pub struct Graph {
@@ -927,8 +943,14 @@ impl Graph {
                 .as_ref()
                 .is_some_and(|c| names.iter().any(|n| c.is_node_attr(n)));
             if timed {
-                let time = self.node_time(py, id, Some(&attrs), None, None, false)?;
-                self.nodes.get_mut(&id).expect("a node's ID").time = time;
+                let mut time = self.node_time(py, id, Some(&attrs), None, None, false)?;
+                // The node keeps the gaps still inside its lifetime (converted, as its old
+                // time was, if the times became floats)
+                let node = self.nodes.get_mut(&id).expect("a node's ID");
+                if let (Some(time), Some(old)) = (&mut time, &node.time) {
+                    time.gaps = crate::temporal::clip_gaps(&old.gaps, time.start, time.end);
+                }
+                node.time = time;
                 for name in &names {
                     self.after_node_write(py, id, name)?;
                 }
@@ -1138,18 +1160,33 @@ impl Graph {
         if ids.is_empty() {
             return;
         }
+        let pairs: Vec<(u64, u64)> = self
+            .edges
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| (e.source, e.target))
+            .collect();
+        self.drop_adjacency(&pairs);
+        self.edges.retain(|e| !ids.contains(&e.id));
+        self.selected_edges.retain(|id| !ids.contains(id));
+        self.invalidate_edge_index();
+    }
+
+    /// Take out the adjacency entries of edges with the ends `pairs`, each the first of its
+    /// entries, as `remove_edges_by_ids()` does
+    fn drop_adjacency(&mut self, pairs: &[(u64, u64)]) {
         let mut entries: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
-        for edge in self.edges.iter().filter(|e| ids.contains(&e.id)) {
+        for &(source, target) in pairs {
             *entries
-                .entry(edge.source)
+                .entry(source)
                 .or_default()
-                .entry(edge.target)
+                .entry(target)
                 .or_default() += 1;
             if !self.directed {
                 *entries
-                    .entry(edge.target)
+                    .entry(target)
                     .or_default()
-                    .entry(edge.source)
+                    .entry(source)
                     .or_default() += 1;
             }
         }
@@ -1164,9 +1201,123 @@ impl Graph {
                 });
             }
         }
-        self.edges.retain(|e| !ids.contains(&e.id));
-        self.selected_edges.retain(|id| !ids.contains(id));
+    }
+
+    /// `_take_edges()`
+    fn take_edges(&mut self, ids: &FxHashSet<u64>) -> KeptEdges {
+        let mut ends: Vec<u64> = Vec::new();
+        let mut pairs = Vec::new();
+        for edge in self.edges.iter().filter(|e| ids.contains(&e.id)) {
+            ends.extend([edge.source, edge.target]);
+            pairs.push((edge.source, edge.target));
+        }
+        ends.sort_unstable();
+        ends.dedup();
+        let adjacency = ends
+            .into_iter()
+            .filter_map(|n| self.adjacency_list.get(&n).map(|list| (n, list.clone())))
+            .collect();
+        self.drop_adjacency(&pairs);
+        // Moved out, rather than copied, with the positions they had
+        let mut taken = Vec::with_capacity(pairs.len());
+        let mut left = Vec::with_capacity(self.edges.len() - pairs.len());
+        for (position, edge) in std::mem::take(&mut self.edges).into_iter().enumerate() {
+            if ids.contains(&edge.id) {
+                let selected = self.selected_edges.remove(&edge.id);
+                self.deleted_edge_ids.insert(edge.id);
+                taken.push((position, edge, selected));
+            } else {
+                left.push(edge);
+            }
+        }
+        self.edges = left;
         self.invalidate_edge_index();
+        KeptEdges {
+            edges: taken,
+            adjacency,
+        }
+    }
+
+    /// `_restore_edges()`
+    fn restore_edges(&mut self, py: Python<'_>, kept: &mut KeptEdges) -> PyResult<()> {
+        let back = std::mem::take(&mut kept.edges);
+        let mut rest = std::mem::take(&mut self.edges).into_iter();
+        let mut edges = Vec::with_capacity(rest.len() + back.len());
+        let mut restored = Vec::with_capacity(back.len());
+        for (position, mut edge, selected) in back {
+            while edges.len() < position {
+                edges.extend(rest.next());
+            }
+            // Times read under a configuration the graph no longer has are read again
+            if let Some(config) = self.time.clone() {
+                let stale = edge
+                    .time
+                    .as_ref()
+                    .is_none_or(|t| !Arc::ptr_eq(&t.config, &config));
+                if stale {
+                    let attrs = edge.attributes.as_ref().map(|a| a.bind(py).clone());
+                    edge.time = self.edge_time(py, edge.id, attrs.as_ref(), None, None, None)?;
+                }
+            }
+            if selected {
+                self.selected_edges.insert(edge.id);
+            }
+            self.deleted_edge_ids.remove(&edge.id);
+            self.key_edge(&mut edge);
+            restored.push(edges.len());
+            edges.push(edge);
+        }
+        edges.extend(rest);
+        self.edges = edges;
+        for (node, list) in std::mem::take(&mut kept.adjacency) {
+            self.adjacency_list.insert(node, list);
+        }
+        self.invalidate_edge_index();
+        Ok(())
+    }
+
+    /// `_restore_attrs()`
+    #[allow(clippy::type_complexity)]
+    fn restore_attrs(
+        &mut self,
+        py: Python<'_>,
+        edges: Vec<(u64, Option<Bound<'_, PyDict>>, Option<f64>)>,
+        nodes: Vec<(u64, Option<Bound<'_, PyDict>>, Vec<(i64, i64)>)>,
+    ) -> PyResult<()> {
+        let mut positions = Vec::with_capacity(edges.len());
+        for (id, _, _) in &edges {
+            positions.push(self.edge_position(*id).ok_or_else(|| {
+                pyo3::exceptions::PyKeyError::new_err(format!("Edge with ID {id} does not exist"))
+            })?);
+        }
+        let attrs: Vec<Option<Bound<'_, PyDict>>> = edges.iter().map(|e| e.1.clone()).collect();
+        let rekey = self.keys_for_restore(py, &positions, &attrs)?;
+        let retime = self.time.clone().filter(|c| c.derive.is_none());
+        for (position, (id, attrs, weight)) in positions.into_iter().zip(edges) {
+            let edge = &mut self.edges[position];
+            edge.attributes = attrs.as_ref().map(|a| a.clone().unbind());
+            edge.weight = weight;
+            if retime.is_some() {
+                let time = self.edge_time(py, id, attrs.as_ref(), None, None, None)?;
+                self.edges[position].time = time;
+            }
+        }
+        self.rekey(rekey);
+        for (id, attrs, gaps) in nodes {
+            let Some(node) = self.nodes.get_mut(&id) else {
+                continue;
+            };
+            node.attributes = attrs.as_ref().map(|a| a.clone().unbind());
+            if self.time.is_some() {
+                let mut time = self.node_time(py, id, attrs.as_ref(), None, None, false)?;
+                if let Some(time) = &mut time {
+                    time.gaps = gaps;
+                }
+                self.nodes.get_mut(&id).expect("a node's ID").time = time;
+            }
+        }
+        self.invalidate_edge_index();
+        Ok(())
     }
 
     /// Append an edge, keeping an already-built index up to date, and the key index
@@ -2840,7 +2991,8 @@ impl Graph {
     #[allow(clippy::too_many_arguments)]
     #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
         node_end=None, order=None, edge_time_from=None, raise_violations=false,
-        from_beginning=false, end_inclusive=None, end_length=None, open_end=None))]
+        from_beginning=false, end_inclusive=None, end_length=None, open_end=None,
+        require_timed=true))]
     fn py_set_time(
         &mut self,
         py: Python,
@@ -2856,6 +3008,7 @@ impl Graph {
         end_inclusive: Option<bool>,
         end_length: Option<i64>,
         open_end: Option<Py<PyAny>>,
+        require_timed: bool,
     ) -> PyResult<TimeCounts> {
         let derive = edge_time_from.as_deref().map(Derive::parse).transpose()?;
         let inclusive = match (end_length, end_inclusive) {
@@ -2877,7 +3030,7 @@ impl Graph {
             inclusive,
             open_end,
         };
-        self.set_time_config(py, spec)
+        self.set_time_config(py, spec, require_timed)
     }
 
     /// Warnings about the times of the edges and nodes added since `_addition_mark()` returned
@@ -3461,6 +3614,92 @@ impl Graph {
         edits: Vec<(u64, Bound<'_, PyDict>)>,
     ) -> PyResult<()> {
         self.update_nodes(py, edits)
+    }
+
+    /// Every edge's ID, source, target, start and end keys, and the values of the attributes
+    /// `names` (`"weight"` for its weight), in the order they're stored, for syncing
+    #[pyo3(name = "_edge_state")]
+    fn py_edge_state(&self, py: Python, names: Vec<String>) -> PyResult<EdgeState> {
+        self.edge_state(py, &names)
+    }
+
+    /// Copies of the attribute dicts of the edges with these IDs, with their weights
+    #[pyo3(name = "_edge_attr_dicts")]
+    #[allow(clippy::type_complexity)]
+    fn py_edge_attr_dicts<'py>(
+        &self,
+        py: Python<'py>,
+        ids: Vec<u64>,
+    ) -> PyResult<Vec<(Option<Bound<'py, PyDict>>, Option<f64>)>> {
+        self.edge_attr_dicts(py, &ids)
+    }
+
+    /// Copies of the attribute dicts of the nodes with these IDs, with their gaps
+    #[pyo3(name = "_node_attr_dicts")]
+    #[allow(clippy::type_complexity)]
+    fn py_node_attr_dicts<'py>(
+        &self,
+        py: Python<'py>,
+        ids: Vec<u64>,
+    ) -> PyResult<Vec<(Option<Bound<'py, PyDict>>, Vec<(i64, i64)>)>> {
+        self.node_attr_dicts(py, &ids)
+    }
+
+    /// Give edges and nodes back the attribute dicts (and weights, or gaps) they had, as
+    /// `_edge_attr_dicts()` and `_node_attr_dicts()` gave them, with no checks: for undoing a
+    /// sync, which only put back what was there
+    #[pyo3(name = "_restore_attrs")]
+    #[allow(clippy::type_complexity)]
+    fn py_restore_attrs(
+        &mut self,
+        py: Python,
+        edges: Vec<(u64, Option<Bound<'_, PyDict>>, Option<f64>)>,
+        nodes: Vec<(u64, Option<Bound<'_, PyDict>>, Vec<(i64, i64)>)>,
+    ) -> PyResult<()> {
+        self.restore_attrs(py, edges, nodes)
+    }
+
+    /// Take out the edges with these IDs, keeping them to be put back where they were by
+    /// `_restore_edges()`
+    #[pyo3(name = "_take_edges")]
+    fn py_take_edges(&mut self, ids: Vec<u64>) -> KeptEdges {
+        self.take_edges(&ids.into_iter().collect())
+    }
+
+    /// Put back the edges `_take_edges()` took out, once what was added since is discarded
+    #[pyo3(name = "_restore_edges")]
+    fn py_restore_edges(&mut self, py: Python, mut kept: PyRefMut<'_, KeptEdges>) -> PyResult<()> {
+        self.restore_edges(py, &mut kept)
+    }
+
+    /// The keys of `values`, times of the graph's type, as starts are stored (see
+    /// `time_keys()`)
+    #[pyo3(name = "_time_keys")]
+    fn py_time_keys(
+        &self,
+        py: Python,
+        values: Vec<Bound<'_, PyAny>>,
+        what: &str,
+    ) -> PyResult<Vec<Option<i64>>> {
+        self.time_keys(py, values, what)
+    }
+
+    /// Every node's ID, declared start and end as keys, and gaps, in ID order
+    #[pyo3(name = "_node_time_keys")]
+    fn py_node_time_keys(&self) -> PyResult<NodeKeys> {
+        self.node_time_keys()
+    }
+
+    /// Give nodes the gaps listed, keys of the graph's type
+    #[pyo3(name = "_set_node_gaps")]
+    fn py_set_node_gaps(&mut self, gaps: Vec<(u64, Vec<(i64, i64)>)>) {
+        self.set_node_gaps(gaps)
+    }
+
+    /// The spans of the nodes' lifetimes (see `node_spans()`)
+    #[pyo3(name = "_node_spans")]
+    fn py_node_spans(&self, py: Python) -> PyResult<NodeSpans> {
+        self.node_spans(py)
     }
 
     /// Give the graph the edge key `columns`, edge attributes or `"source"` and `"target"`

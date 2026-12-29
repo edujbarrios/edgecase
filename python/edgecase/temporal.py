@@ -26,7 +26,7 @@ import re
 import warnings
 import zoneinfo
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional, Sequence, Union
 
 import polars as pl
 
@@ -516,10 +516,12 @@ def set_time(
     end_inclusive=None,
     open_end=None,
     warn_open: bool = True,
+    require_timed: bool = True,
 ) -> "Graph":
     """Check and record a graph's time configuration (`Graph.set_time()`). `warn_open=False`
     is for a caller that has already checked that the ends' column exists, where spans that
-    are all open aren't a sign of a misspelled `end=`."""
+    are all open aren't a sign of a misspelled `end=`, and `require_timed=False` for one that
+    gives a graph time before it has timed edges (a sync)."""
     if edge_time_from is not None:
         if edge_time_from not in _DERIVES:
             raise ValueError(
@@ -578,6 +580,7 @@ def set_time(
         end_inclusive=end_inclusive if isinstance(end_inclusive, bool) else None,
         end_length=end_length,
         open_end=open_end,
+        require_timed=require_timed,
     )
     if end is not None and n_with_end == 0 and warn_open:
         warnings.warn(
@@ -764,11 +767,23 @@ def from_events(
     end_inclusive=None,
     open_end=None,
     graph_name: Optional[str] = None,
+    nodes=None,
+    node_key: str = "label",
+    node_time: Optional[str] = None,
+    node_end: Optional[str] = None,
+    auto_create_nodes: Optional[bool] = None,
 ) -> "Graph":
     """Build a graph with time from a table, or files, of events (`Graph.from_events()`)."""
-    from edgecase.graph import _check_precision, _edge_columns, _type_record
+    from edgecase.graph import _check_precision, _edge_columns, _edge_frame, _type_record
     from edgecase.steps import KIND_BUILD_NODES
 
+    node_frame = None if nodes is None else _node_table(_edge_frame(nodes, "nodes"), node_key)
+    if node_frame is None:
+        for setting, value in (("node_time", node_time), ("node_end", node_end)):
+            if value is not None:
+                raise ValueError(f"{setting}= names an attribute of the nodes, given by nodes=")
+    if auto_create_nodes is None:
+        auto_create_nodes = nodes is None
     frame = _events(data)
     schema = frame.collect_schema()
     for setting, name in (("source", source), ("target", target), ("time", time), ("end", end)):
@@ -809,8 +824,21 @@ def from_events(
         mark = graph._graph._addition_mark()
         if edge_key is not None:
             graph._graph._set_edge_key(edge_key)
+        if node_frame is not None:
+            labels, columns, record = node_frame
+            attributes = None
+            if columns:
+                names = list(columns)
+                attributes = [
+                    {k: v for k, v in zip(names, row) if v is not None} or None
+                    for row in zip(*columns.values())
+                ]
+            graph._graph.add_nodes_from(labels, attributes)
+            graph._take_types(mark, True, record)
         table, names = _edge_columns(rows, source, target, weight, rel)
-        sources, targets, new = graph._endpoint_ids(table[source], table[target], True)
+        sources, targets, new = graph._endpoint_ids(
+            table[source], table[target], auto_create_nodes
+        )
         sources, targets = graph._create_endpoints(sources, targets, new)
         graph._add_edge_frame(table, names, sources, targets, {})
         graph._take_types(mark, False, _type_record(table, names))
@@ -819,6 +847,8 @@ def from_events(
             time,
             end=end,
             span=span,
+            node_time=node_time,
+            node_end=node_end,
             violations=violations,
             order=order,
             end_inclusive=end_inclusive,
@@ -864,13 +894,47 @@ def from_events(
         ("end_inclusive", end_inclusive, None),
         ("open_end", open_end, None),
         ("graph_name", graph_name, None),
+        ("node_key", node_key, "label"),
+        ("node_time", node_time, None),
+        ("node_end", node_end, None),
+        ("auto_create_nodes", auto_create_nodes, nodes is None),
     ):
         if value != default:
             args.append(f"{name}={value!r}")
+    if nodes is not None:
+        n = len(node_frame[0])
+        args.append(f"nodes=<{n} node{'' if n == 1 else 's'}>")
     graph._record_additions(
         "from_events", f"Graph.from_events({', '.join(args)})", mark, KIND_BUILD_NODES
     )
     return graph
+
+
+def _node_table(frame: pl.DataFrame, key: str) -> tuple:
+    """A table of nodes for `from_events(nodes=)`: the labels in its `key` column (as strings),
+    its other columns (but `id`) as attributes, and their type record."""
+    from edgecase.graph import _type_record
+
+    if not isinstance(key, str):
+        raise TypeError(f"node_key= must be a column name, not {type(key).__name__}")
+    if key not in frame.columns:
+        raise ValueError(f"the nodes have no {key!r} column (node_key=)")
+    if frame[key].null_count():
+        raise ValueError(f"the {key!r} column has missing values, but it gives the nodes' labels")
+    if key != "label" and "label" in frame.columns:
+        raise ValueError(
+            f"the nodes have a 'label' column as well as node_key={key!r}, whose column gives "
+            "the labels; drop or rename one of them"
+        )
+    labels = [v if isinstance(v, str) else str(v) for v in frame[key].to_list()]
+    seen = set()
+    for label in labels:
+        if label in seen:
+            raise ValueError(f"the nodes have {key} = {label!r} more than once")
+        seen.add(label)
+    names = [c for c in frame.columns if c not in (key, "id", "label")]
+    columns = {name: frame[name].to_list() for name in names}
+    return labels, columns, _type_record(frame, names)
 
 
 def _ends_shown(times: _Times) -> Optional[str]:
@@ -932,6 +996,134 @@ def _stages(order) -> list[str]:
             raise ValueError(f"order= has the stage {label!r} twice")
         seen.add(label)
     return labels
+
+
+class Changes:
+    """
+    What a sync, a change feed or an ending changed: the IDs of the edges and nodes it touched,
+    by what happened to them.
+
+    Printing it gives a one-line summary, such as `sync at 2024-02-01: 120 started, 14 ended,
+    9 changed`. Edge IDs are those the edges have after the change (for a dry run, those they
+    would have).
+
+    Attributes
+    ----------
+    started
+        The edges started for keys that had no current edge.
+    ended
+        The edges ended: their keys left the table, or were deleted, or (with `end_edges=True`)
+        an end of them ended.
+    changed
+        The edges whose tracked values changed, as pairs of IDs: the old edge, ended, and the
+        new version that replaces it.
+    updated
+        The edges given new values in place: values that aren't tracked, or any values of an
+        edge that started at the time of the change.
+    deleted
+        The edges removed, since they would have ended at their start (they started at the time
+        of the change).
+    nodes_added
+        The nodes added.
+    nodes_returned
+        The nodes that had ended and are current again.
+    nodes_ended
+        The nodes ended.
+    nodes_updated
+        The nodes given new values in place.
+    violations
+        The number of edges the change put outside the lifetime of an end (see
+        `g.time.violations()`).
+    at
+        The time of the change (for a change feed, of its last change).
+    dry_run
+        Whether this is the summary of a dry run, which left the graph as it was.
+
+    Examples
+    --------
+    A sync returns one. Its attributes are lists of IDs to look up, and it's true when the sync
+    changed something:
+
+    ```{python}
+    import polars as pl
+    import edgecase as ec
+
+    G = ec.Graph()
+    G.time.sync(pl.DataFrame({"source": ["a", "b"], "target": ["b", "c"]}), 1)
+    changes = G.time.sync(pl.DataFrame({"source": ["a", "c"], "target": ["b", "d"]}), 2)
+    changes
+    ```
+
+    ```{python}
+    changes.started, changes.ended, bool(changes)
+    ```
+    """
+
+    __slots__ = (
+        "method",
+        "at",
+        "since",
+        "dry_run",
+        "started",
+        "ended",
+        "changed",
+        "updated",
+        "deleted",
+        "nodes_added",
+        "nodes_returned",
+        "nodes_ended",
+        "nodes_updated",
+        "violations",
+    )
+
+    def __init__(self, method: str, at: Any = None, since: Any = None):
+        self.method = method
+        self.at = at
+        self.since = since
+        self.dry_run = False
+        self.started: list[int] = []
+        self.ended: list[int] = []
+        self.changed: list[tuple[int, int]] = []
+        self.updated: list[int] = []
+        self.deleted: list[int] = []
+        self.nodes_added: list[int] = []
+        self.nodes_returned: list[int] = []
+        self.nodes_ended: list[int] = []
+        self.nodes_updated: list[int] = []
+        self.violations = 0
+
+    def __bool__(self) -> bool:
+        return any(getattr(self, name) for name in self.__slots__[4:])
+
+    def _parts(self) -> list[str]:
+        parts = []
+        for name in ("started", "ended", "changed", "updated", "deleted"):
+            n = len(getattr(self, name))
+            if n:
+                parts.append(f"{n} {name}")
+        for name in ("added", "returned", "ended", "updated"):
+            n = len(getattr(self, f"nodes_{name}"))
+            if n:
+                parts.append(f"{n} node{'s' if n != 1 else ''} {name}")
+        if self.violations:
+            n = self.violations
+            parts.append(f"{n} new violation{'s' if n != 1 else ''}")
+        return parts
+
+    def __repr__(self) -> str:
+        if self.since is not None and self.since != self.at:
+            head = f"{self.method} from {_shown(self.since)} to {_shown(self.at)}"
+        elif self.at is not None:
+            head = f"{self.method} at {_shown(self.at)}"
+        else:
+            head = self.method
+        if self.dry_run:
+            head = f"dry run of {head}"
+        return f"{head}: {', '.join(self._parts()) or 'no changes'}"
+
+
+def _shown(value) -> str:
+    return str(value)
 
 
 class TimeAccessor:
@@ -1040,6 +1232,11 @@ class TimeAccessor:
             n = len(self._g._graph._time_violations())
             counts += f", {n} violation{'s' if n != 1 else ''}"
         lines.append(counts)
+        state = getattr(self._g, "_sync_state", None)
+        if state is not None and state.times:
+            from edgecase._sync import _syncs_shown
+
+            lines.append(f"  syncs:  {_syncs_shown(state.times)}")
         if config.node_time is not None:
             lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
@@ -1724,6 +1921,762 @@ class TimeAccessor:
                 times.series("arrival", times._decode(arrivals)),
             ]
         )
+
+    # State
+
+    def sync(
+        self,
+        data: Any,
+        at: Any,
+        source: str = "source",
+        target: str = "target",
+        key: Union[str, Sequence[str], None] = None,
+        track: Union[str, Sequence[str], None] = None,
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+        nodes: Any = None,
+        node_key: str = "label",
+        node_time: Optional[str] = None,
+        node_end: Optional[str] = None,
+        auto_create_nodes: Optional[bool] = None,
+        max_ended: Optional[float] = 0.5,
+        dry_run: bool = False,
+    ) -> Changes:
+        """
+        Sync the graph's edges to a table of what's true at a time, keeping the history.
+
+        Data about a network is often kept as its current state: a table of who follows whom,
+        of which accounts are linked, of who holds which job, read again each day or week.
+        Each read says what's true at that moment and nothing of what changed, so reading it
+        into a graph each time loses the history. `sync()` compares the table with the
+        graph's current edges (its open spans) and writes the difference as spans of time:
+
+        - an edge whose key isn't current starts at `at`;
+        - a current edge whose key the table no longer has ends at `at`;
+        - a current edge whose tracked values (`track=`) changed ends at `at`, and a new
+          version, with the table's values, starts there;
+        - a change to other values is made in place, on the current edge.
+
+        So after a series of syncs, the graph holds every state the tables had, and
+        `time.at()` gives the network as it was at any of them. A key is matched by `key=`:
+        by default the graph's edge key (see `set_edge_key()`) without its start attribute, or
+        else the endpoints, with the relationship type if the table has a `rel` column. A
+        table's keys must be unique, and the current edges' too.
+
+        On a graph without time, the first sync sets it, with spans from `start=` to `end=`
+        (by default `valid_from` and `valid_to`), and `at` must say what kind of time it is (a
+        date, datetime, timedelta or number). On a graph with time, the edges must be spans
+        of presence, and a sync can't change the past: an edge that starts after `at`, or a
+        key with an edge until after it, raises. An edge that started at `at` itself is
+        changed in place, and one whose key is gone then is removed (it would end where it
+        started).
+
+        A table that's missing rows (a truncated file, an export that failed halfway) would
+        end every edge it lacks, so `max_ended=` raises if more than that fraction of the
+        current edges would end. Nothing is written if the sync raises, and
+        `time.revert_last()` undoes the last sync. With `dry_run=True`, the sync gives its
+        summary and leaves the graph as it was.
+
+        With `nodes=`, a table of the nodes' state at `at` is synced too (see
+        `time.sync_nodes()`), before the edges, so that nodes that are new start before their
+        edges, and nodes the table no longer has end after them.
+
+        Parameters
+        ----------
+        data
+            The edges at `at`: a Polars or pandas DataFrame, or a path to a file.
+        at
+            The time the table gives the state at, a value of the graph's kind of time (or a
+            string it parses).
+        source
+            The column of the edges' sources. Default is `"source"`.
+        target
+            The column of the edges' targets. Default is `"target"`.
+        key
+            The columns that identify an edge from one sync to the next: a column name, or a
+            tuple of them, where the `source=` and `target=` columns stand for the endpoints.
+            Default is `None`, for the graph's edge key without its start attribute, or the
+            endpoints (with `rel`, if the table has it).
+        track
+            The columns whose changes make a new version of an edge: a column name, or a tuple
+            of them (`()` for none). Changes to the others are made in place. Default is
+            `None`, which tracks every column but the key's.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        start
+            The attribute that holds the edges' starts, for a graph without time. Default is
+            `None`, which is `"valid_from"` (on a graph with time, its own).
+        end
+            The attribute that holds the edges' ends, for a graph without time. Default is
+            `None`, which is `"valid_to"` (on a graph with time, its own).
+        nodes
+            A table of the nodes at `at`, synced as `time.sync_nodes()` syncs it. Default is
+            `None`, which leaves the nodes as they are.
+        node_key
+            The column of `nodes=` that identifies a node: `"label"` (the default), which
+            matches the nodes' labels, or another, which matches an attribute.
+        node_time
+            The attribute that holds the nodes' starts, if the graph has none. Default is
+            `None`, which is `"valid_from"`.
+        node_end
+            The attribute that holds the nodes' ends, if the graph has none. Default is
+            `None`, which is `"valid_to"`.
+        auto_create_nodes
+            Whether an endpoint the graph doesn't have is added as a node. Default is `None`,
+            which is `True` without `nodes=` and `False` with it (where every node must be in
+            `nodes=`).
+        max_ended
+            The largest fraction of the current edges (and nodes) that the sync may end. Default
+            is `0.5`; `None` allows any.
+        dry_run
+            If `True`, the summary of the sync is returned and the graph left as it was.
+            Default is `False`.
+
+        Returns
+        -------
+        Changes
+            What the sync changed, by edge (and node) IDs. Printing it gives a summary, such as
+            `sync at 2024-02-01: 1 started, 1 ended, 1 changed`.
+
+        Raises
+        ------
+        ValueError
+            If the table has a key twice, or a null in it, or a column with the name of a time
+            attribute; if the graph's times aren't spans of presence, or its edge key lacks its
+            start attribute; if the sync would change the past; if it would end more than
+            `max_ended=` of the current edges; or if it puts edges outside nodes' lifetimes on
+            a graph whose violations raise.
+        TypeError
+            If `at` isn't a time of the graph's kind.
+        NodeNotFoundError
+            If an endpoint isn't a node, with `auto_create_nodes=False`.
+
+        See Also
+        --------
+        time.apply_changes : Apply a feed of changes, each at its own time.
+        time.revert_last : Undo the last sync.
+        time.sync_nodes : Sync the nodes to a table of their state.
+        Graph.from_snapshots : Build a graph from a series of states.
+
+        Examples
+        --------
+        A team's reporting lines, as read in January:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        january = pl.DataFrame({
+            "source": ["ana", "ben", "cy"],
+            "target": ["dee", "dee", "ana"],
+            "role": ["lead", "dev", "dev"],
+        })
+        g = ec.Graph(directed=True)
+        g.time.sync(january, dt.date(2024, 1, 1))
+        ```
+
+        In February, Cy reports to Ben instead, Ben is a lead, and Eve joins:
+
+        ```{python}
+        february = pl.DataFrame({
+            "source": ["ana", "ben", "cy", "eve"],
+            "target": ["dee", "dee", "ben", "ben"],
+            "role": ["lead", "lead", "dev", "dev"],
+        })
+        g.time.sync(february, dt.date(2024, 2, 1))
+        ```
+
+        The graph keeps both states, and each edge's span:
+
+        ```{python}
+        g.get_edge_df(labels=True)
+        ```
+
+        ```{python}
+        g.time.at("2024-01-15").get_edge_df(labels=True)
+        ```
+
+        A table that has lost most of its rows raises rather than ending the edges it lacks:
+
+        ```{python}
+        try:
+            g.time.sync(february.head(1), dt.date(2024, 3, 1))
+        except ValueError as e:
+            print(e)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.sync(
+            self._g,
+            data,
+            at,
+            source=source,
+            target=target,
+            key=key,
+            track=track,
+            weight=weight,
+            rel=rel,
+            start=start,
+            end=end,
+            nodes=nodes,
+            node_key=node_key,
+            node_time=node_time,
+            node_end=node_end,
+            auto_create_nodes=auto_create_nodes,
+            max_ended=max_ended,
+            dry_run=dry_run,
+        )
+
+    def apply_changes(
+        self,
+        data: Any,
+        time: str = "at",
+        op: str = "op",
+        ops: Optional[dict] = None,
+        source: str = "source",
+        target: str = "target",
+        key: Union[str, Sequence[str], None] = None,
+        track: Union[str, Sequence[str], None] = None,
+        weight: Optional[str] = None,
+        rel: Optional[str] = None,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+        auto_create_nodes: bool = True,
+        dry_run: bool = False,
+    ) -> Changes:
+        """
+        Apply a feed of changes to the graph's edges, each at its own time.
+
+        A database's change feed (change data capture, or an audit log) gives each insert,
+        update and delete of a table of edges with the time it happened. `apply_changes()`
+        applies them in order of time (and in the table's order at one time), as spans:
+
+        - an insert starts an edge, for a key with no current edge;
+        - an update of a current edge's tracked values (`track=`) ends it and starts a new
+          version; an update of other values is made in place;
+        - a delete ends the key's current edge.
+
+        A row has the time in its `time=` column, the operation in its `op=` column, and the
+        edge's values in the others, as a table that `time.sync()` takes. The operations are
+        `"insert"`, `"update"` and `"delete"`, or their first letters, in any case (and
+        Debezium's `"c"` and `"r"` for inserts); `ops=` maps other codes to them. Applying a
+        feed gives the graph the same history as syncing it to the table after each change.
+
+        Nothing is written if a change raises, and `time.revert_last()` undoes the whole feed.
+        With `dry_run=True`, the summary is returned and the graph left as it was.
+
+        Parameters
+        ----------
+        data
+            The changes: a Polars or pandas DataFrame, or a path to a file.
+        time
+            The column of the changes' times. Default is `"at"`.
+        op
+            The column of the operations. Default is `"op"`.
+        ops
+            A dict that maps the feed's codes to `"insert"`, `"update"` or `"delete"`. Default
+            is `None`, for the codes above.
+        source
+            The column of the edges' sources. Default is `"source"`.
+        target
+            The column of the edges' targets. Default is `"target"`.
+        key
+            The columns that identify an edge, as in `time.sync()`.
+        track
+            The columns whose changes make a new version, as in `time.sync()`.
+        weight
+            The column of the weights. Default is `None`, which uses the `weight` column, if
+            there is one.
+        rel
+            The column of the relationship types. Default is `None`, which uses the `rel`
+            column, if there is one.
+        start
+            The attribute that holds the edges' starts, for a graph without time. Default is
+            `None`, which is `"valid_from"`.
+        end
+            The attribute that holds the edges' ends, for a graph without time. Default is
+            `None`, which is `"valid_to"`.
+        auto_create_nodes
+            Whether an endpoint the graph doesn't have is added as a node. Default is `True`.
+        dry_run
+            If `True`, the summary is returned and the graph left as it was. Default is
+            `False`.
+
+        Returns
+        -------
+        Changes
+            What the feed changed, by edge IDs. Printing it gives a summary, such as
+            `apply_changes from 1 to 3: 2 started, 1 ended`.
+
+        Raises
+        ------
+        ValueError
+            If a change doesn't fit the graph's state: an insert of a key that has a current
+            edge, an update or delete of one that hasn't, or a change before its key's
+            current edge started; if an operation isn't known; or for the reasons
+            `time.sync()` raises.
+
+        See Also
+        --------
+        time.sync : Sync to a table of the current state.
+        time.apply_node_changes : Apply a feed of changes to the nodes.
+
+        Examples
+        --------
+        Three days of a feed of follows: Ana follows Ben and Cy, then stops following Ben,
+        and Cy's follow of Ana is muted:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        feed = pl.DataFrame({
+            "at": [1, 1, 2, 3, 3],
+            "op": ["insert", "insert", "insert", "delete", "update"],
+            "source": ["ana", "ana", "cy", "ana", "cy"],
+            "target": ["ben", "cy", "ana", "ben", "ana"],
+            "muted": [False, False, False, False, True],
+        })
+        g = ec.Graph(directed=True)
+        g.time.apply_changes(feed)
+        ```
+
+        ```{python}
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.apply_changes(
+            self._g,
+            data,
+            time=time,
+            op=op,
+            ops=ops,
+            source=source,
+            target=target,
+            key=key,
+            track=track,
+            weight=weight,
+            rel=rel,
+            start=start,
+            end=end,
+            auto_create_nodes=auto_create_nodes,
+            dry_run=dry_run,
+        )
+
+    def revert_last(self) -> "Graph":
+        """
+        Undo the last sync, change feed or ending.
+
+        `time.sync()`, `time.apply_changes()`, their node counterparts and `time.end_edges()`
+        and `time.end_nodes()` keep what they changed, so the last of them can be undone: its
+        new edges and nodes are removed, the edges it removed come back with their IDs, and
+        the attributes it changed (and the graph's time configuration, if it set one) are as
+        they were. It's recorded as a step of its own.
+
+        Only the last change can be undone, and only while nothing else has changed the graph
+        since.
+
+        Returns
+        -------
+        Graph
+            The graph, for chaining.
+
+        Raises
+        ------
+        ValueError
+            If there's no change to undo, or the graph has changed since.
+
+        Examples
+        --------
+        A sync that read the wrong file can be taken back:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        g.time.sync(pl.DataFrame({"source": ["a", "b"], "target": ["b", "c"]}), 1)
+        g.time.sync(pl.DataFrame({"source": ["x"], "target": ["y"]}), 2, max_ended=None)
+        g.time.revert_last()
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.revert_last(self._g)
+
+    def sync_times(self) -> list:
+        """
+        The times the graph was synced to, in order.
+
+        Each `time.sync()` and `time.sync_nodes()` adds its `at`, and each change feed the
+        time of its last change (`time.revert_last()` takes it off again). The times aren't
+        saved with the graph.
+
+        Returns
+        -------
+        list
+            The times, as values of the graph's kind.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        for day in (1, 2, 3):
+            g.time.sync(pl.DataFrame({"source": ["a"], "target": [f"n{day}"]}), day,
+                        max_ended=None)
+        g.time.sync_times()
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.sync_times(self._g)
+
+    def sync_nodes(
+        self,
+        data: Any,
+        at: Any,
+        key: str = "label",
+        node_time: Optional[str] = None,
+        node_end: Optional[str] = None,
+        end_edges: bool = False,
+        max_ended: Optional[float] = 0.5,
+        dry_run: bool = False,
+    ) -> Changes:
+        """
+        Sync the graph's nodes to a table of the nodes that exist at a time.
+
+        A node's lifetime is declared by its `node_time=` and `node_end=` attributes (see
+        `Graph.set_time()`). `sync_nodes()` compares a table of the nodes that exist at `at`
+        (accounts that are open, products on sale) with the graph's current nodes, those
+        without an end:
+
+        - a node the graph doesn't have is added, starting at `at`;
+        - a current node the table no longer has ends at `at`;
+        - a node that had ended and is in the table again comes back at `at`, with a gap in
+          its lifetime from its end to `at` (see `time.node_lifetimes()`);
+        - the table's other values are set on the nodes in place.
+
+        A node is matched by `key=`: its label, or with another column, the attribute of that
+        name. Nodes keep their IDs, so an edge that's a violation (outside the lifetime of an
+        end, see `time.violations()`) can be found once a node ends. With `end_edges=True`,
+        the open edges of a node that ends are ended with it.
+
+        On a graph without node lifetimes, the first sync sets `node_time=` and `node_end=`
+        (by default `valid_from` and `valid_to`), keeping the rest of its time configuration
+        (and on a graph without time, giving it spans of `valid_from` to `valid_to`). As with
+        `time.sync()`, `max_ended=` guards against a table that's missing rows, nothing is
+        written if it raises, `dry_run=True` only gives the summary, and
+        `time.revert_last()` undoes it.
+
+        Parameters
+        ----------
+        data
+            The nodes at `at`: a Polars or pandas DataFrame, or a path to a file.
+        at
+            The time the table gives the nodes at.
+        key
+            The column that identifies a node: `"label"` (the default), matched with the nodes'
+            labels, or another, matched with the attribute of that name. With another key, a
+            `label` column gives the labels of new nodes (by default, the key's values).
+        node_time
+            The attribute that holds the nodes' starts, if the graph has none. Default is
+            `None`, which is `"valid_from"`.
+        node_end
+            The attribute that holds the nodes' ends, if the graph has none. Default is `None`,
+            which is `"valid_to"`.
+        end_edges
+            Whether a node that ends ends its open edges too. Default is `False`.
+        max_ended
+            The largest fraction of the current nodes that the sync may end. Default is `0.5`;
+            `None` allows any.
+        dry_run
+            If `True`, the summary is returned and the graph left as it was. Default is
+            `False`.
+
+        Returns
+        -------
+        Changes
+            What the sync changed, by node (and edge) IDs.
+
+        Raises
+        ------
+        ValueError
+            If the table has a key twice or a null key, or a column named as a lifetime
+            attribute; if two nodes share a key attribute's value; if the sync would change
+            the past (end a node that starts after `at`, or bring back one that ended after
+            it); or if it would end more than `max_ended=` of the current nodes.
+
+        See Also
+        --------
+        time.sync : Sync the edges, and with `nodes=`, the nodes too.
+        time.apply_node_changes : Apply a feed of changes to the nodes.
+        time.node_lifetimes : The spans of the nodes' lifetimes.
+        time.end_nodes : End some nodes.
+
+        Examples
+        --------
+        The open accounts in each of three months, where Cy closes an account in February and
+        opens it again in March:
+
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        g.time.sync_nodes(pl.DataFrame({"label": ["ana", "ben", "cy"]}), 1)
+        g.time.sync_nodes(pl.DataFrame({"label": ["ana", "ben"]}), 2)
+        g.time.sync_nodes(pl.DataFrame({"label": ["ana", "ben", "cy"]}), 3)
+        ```
+
+        ```{python}
+        g.time.node_lifetimes()
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.sync_nodes(
+            self._g,
+            data,
+            at,
+            key=key,
+            node_time=node_time,
+            node_end=node_end,
+            end_edges=end_edges,
+            max_ended=max_ended,
+            dry_run=dry_run,
+        )
+
+    def apply_node_changes(
+        self,
+        data: Any,
+        time: str = "at",
+        op: str = "op",
+        ops: Optional[dict] = None,
+        key: str = "label",
+        node_time: Optional[str] = None,
+        node_end: Optional[str] = None,
+        end_edges: bool = False,
+        dry_run: bool = False,
+    ) -> Changes:
+        """
+        Apply a feed of changes to the graph's nodes, each at its own time.
+
+        The node counterpart of `time.apply_changes()`: in order of time, an insert adds a
+        node (or brings back one that had ended), an update sets a current node's values in
+        place, and a delete ends it. The rows have the time in their `time=` column, the
+        operation in their `op=` column (with the codes `time.apply_changes()` takes) and the
+        node's values in the others, as a table that `time.sync_nodes()` takes.
+
+        Parameters
+        ----------
+        data
+            The changes: a Polars or pandas DataFrame, or a path to a file.
+        time
+            The column of the changes' times. Default is `"at"`.
+        op
+            The column of the operations. Default is `"op"`.
+        ops
+            A dict that maps the feed's codes to `"insert"`, `"update"` or `"delete"`. Default
+            is `None`.
+        key
+            The column that identifies a node, as in `time.sync_nodes()`. Default is `"label"`.
+        node_time
+            The attribute that holds the nodes' starts, if the graph has none. Default is
+            `None`, which is `"valid_from"`.
+        node_end
+            The attribute that holds the nodes' ends, if the graph has none. Default is `None`,
+            which is `"valid_to"`.
+        end_edges
+            Whether a node that ends ends its open edges too. Default is `False`.
+        dry_run
+            If `True`, the summary is returned and the graph left as it was. Default is
+            `False`.
+
+        Returns
+        -------
+        Changes
+            What the feed changed, by node (and edge) IDs.
+
+        Raises
+        ------
+        ValueError
+            If a change doesn't fit the nodes' state: an insert of a current node, an update or
+            delete of one that isn't current, or a change before its node started (or, for an
+            insert, ended); or for the reasons `time.sync_nodes()` raises.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        feed = pl.DataFrame({
+            "at": [1, 1, 4, 6],
+            "op": ["insert", "insert", "delete", "insert"],
+            "label": ["ana", "ben", "ben", "ben"],
+        })
+        g = ec.Graph()
+        g.time.apply_node_changes(feed)
+        g.time.node_lifetimes()
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.apply_node_changes(
+            self._g,
+            data,
+            time=time,
+            op=op,
+            ops=ops,
+            key=key,
+            node_time=node_time,
+            node_end=node_end,
+            end_edges=end_edges,
+            dry_run=dry_run,
+        )
+
+    def end_edges(self, edges: Union[int, Sequence[int]], at: Any) -> Changes:
+        """
+        End open edges at a time.
+
+        Each edge, given by its ID, must be timed, open (a span with no end) and started
+        before `at`; its end attribute is set to `at` (one unit before it, for inclusive
+        ends). `time.revert_last()` undoes it.
+
+        Parameters
+        ----------
+        edges
+            An edge ID, or a list of them.
+        at
+            The time they end.
+
+        Returns
+        -------
+        Changes
+            The edges ended.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, or an edge is untimed, has ended or starts at or after
+            `at`.
+        KeyError
+            If an edge doesn't exist.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        g.time.sync(pl.DataFrame({"source": ["a", "b"], "target": ["b", "c"]}), 1)
+        g.time.end_edges(1, 5)
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.end_edges(self._g, edges, at)
+
+    def end_nodes(
+        self, nodes: Union[int, str, Sequence[Union[int, str]]], at: Any, end_edges: bool = False
+    ) -> Changes:
+        """
+        End nodes at a time.
+
+        Each node, given by its ID or label, must be current (with no end) and must start
+        before `at`; its `node_end=` attribute is set to `at` (on a graph without one, the
+        graph's node lifetimes are set, as `time.sync_nodes()` sets them). With
+        `end_edges=True`, their open edges end too. `time.revert_last()` undoes it.
+
+        Parameters
+        ----------
+        nodes
+            A node (ID or label), or a list of them.
+        at
+            The time they end.
+        end_edges
+            Whether the nodes' open edges end with them. Default is `False`.
+
+        Returns
+        -------
+        Changes
+            The nodes (and edges) ended.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time, or a node has ended or starts at or after `at`.
+        NodeNotFoundError
+            If a node doesn't exist.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        g.time.sync(pl.DataFrame({"source": ["a", "b"], "target": ["b", "c"]}), 1)
+        g.time.end_nodes("c", 4, end_edges=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.end_nodes(self._g, nodes, at, end_edges=end_edges)
+
+    def node_lifetimes(self) -> pl.DataFrame:
+        """
+        The spans of the nodes' lifetimes.
+
+        A node lives from its start to its end, and a node that ended and came back (by
+        `time.sync_nodes()` or `time.apply_node_changes()`) has a gap between: it has a row
+        for each span. A start that isn't declared is inferred, as `Graph.set_time()` says:
+        from the node's first edge, or from the beginning with
+        `node_start_default="beginning"` (where it's null).
+
+        Returns
+        -------
+        pl.DataFrame
+            One row per span, in node ID order: the node's `id` and `label`, the span's `start`
+            and `end` (null if it's open, or for an inferred start with no edges), and
+            `start_inferred`, whether the start was inferred rather than declared.
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time.
+
+        Examples
+        --------
+        ```{python}
+        import polars as pl
+        import edgecase as ec
+
+        g = ec.Graph()
+        g.time.sync_nodes(pl.DataFrame({"label": ["ana", "ben"]}), 1)
+        g.time.end_nodes("ben", 3)
+        g.time.node_lifetimes()
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.node_lifetimes(self._g, self._times())
 
 
 def _window_bounds(times: _Times, every, period, start, end, offset, cumulative) -> list:
