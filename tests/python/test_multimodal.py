@@ -115,3 +115,36 @@ class TestMultimodal:
             ["a"], ["x"], [[1, 0]], [[0, 1]], caption_pairs=[(0, 0)], threshold=0.9
         )
         assert edge_rows(graph) == [(frozenset(("image:0", "text:0")), "HAS_CAPTION", 1.0)]
+
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_exact_neighbors_against_independent_cosine(self, seed):
+        rng = np.random.default_rng(seed)
+        iv = rng.normal(size=(4, 6)).astype(np.float32)
+        tv = rng.normal(size=(5, 6)).astype(np.float32)
+        graph = ec.from_multimodal(
+            [f"image {i}" for i in range(len(iv))],
+            [f"text {i}" for i in range(len(tv))],
+            iv, tv, k=2, threshold=0.1,
+        )
+        matrix = np.concatenate((iv, tv)).astype(np.float64)
+        matrix /= np.linalg.norm(matrix, axis=1, keepdims=True)
+        cosine = matrix @ matrix.T
+        np.fill_diagonal(cosine, -np.inf)
+        labels = [f"image:{i}" for i in range(len(iv))] + [
+            f"text:{i}" for i in range(len(tv))
+        ]
+        groups = [range(len(iv)), range(len(iv), len(matrix))]
+        expected = {}
+        for source in range(len(matrix)):
+            for group in groups:
+                candidates = sorted(group, key=lambda target: (-cosine[source, target], target))
+                for target in candidates[:2]:
+                    if cosine[source, target] >= 0.1:
+                        pair = frozenset((labels[source], labels[target]))
+                        expected[pair] = cosine[source, target]
+        actual = {pair: weight for pair, _, weight in edge_rows(graph)}
+        assert set(actual) == set(expected)
+        assert len(actual) == graph.get_edge_df().height
+        for pair in expected:
+            assert actual[pair] == pytest.approx(expected[pair], abs=1e-6)
