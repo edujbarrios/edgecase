@@ -230,7 +230,7 @@ class _Run:
     what it changed.
     """
 
-    def __init__(self, graph: "Graph", method: str):
+    def __init__(self, graph: "Graph", method: str, count: bool = True):
         self.g = graph
         self.rg = graph._graph
         self.method = method
@@ -254,7 +254,8 @@ class _Run:
         self.open_end = None if self.config is None else self.config["open_end"]
         self.new_config: Optional[dict] = None
         self.wrote_times = False
-        self.before = self.count_violations()
+        # The violations before (`None` for a change that doesn't count them)
+        self.before = self.count_violations() if count else None
         self.step = None
         self.after = None
         self.times_len = 0
@@ -429,6 +430,8 @@ class _Run:
 
     def finish(self) -> None:
         self.apply_config()
+        if self.before is None:
+            return
         n = max(0, self.count_violations() - self.before)
         self.changes.violations = n
         config = self.rg._time_config()
@@ -1597,6 +1600,7 @@ class _NodePlan:
         self.ended: list[int] = []
         self.record = 0
         self.end_edges = False
+        self.stamp: Optional[tuple] = None  # (attribute, time) written to what's ended
 
 
 class _NodeTable:
@@ -1811,10 +1815,14 @@ def _write_nodes(run: _Run, plan: _NodePlan, first: bool) -> None:
                     edges.ended.append(edge_id)
                     break
         if edges.ends:
-            _write_edges(run, edges, 0)
+            _write_edges(run, edges, _stamp_edits(edges, plan.stamp))
     run.save_nodes(plan.ends)
-    rg._update_nodes([(i, {run.node_end: v}) for i, v in plan.ends.items()])
-    end_record = _record_number({run.node_end: _value_dtype(next(iter(plan.ends.values())))})
+    stamp = {} if plan.stamp is None else dict([plan.stamp])
+    rg._update_nodes([(i, {run.node_end: v, **stamp}) for i, v in plan.ends.items()])
+    end_record = _record_number(
+        {run.node_end: _value_dtype(next(iter(plan.ends.values())))}
+        | {name: _value_dtype(v) for name, v in stamp.items()}
+    )
     ids = list(plan.ends)
     rg._set_types(True, ids, _merged_records((run.nodes[i][2] for i in ids), end_record))
     changes.nodes_ended.extend(plan.ended)
@@ -2015,8 +2023,22 @@ def _apply_node_feed(
 # --- Ending edges and nodes ------------------------------------------------------------------
 
 
-def end_edges(graph: "Graph", edges, at, dry_run: bool = False) -> Changes:
-    """End open edges at a time (`g.time.end_edges()`)."""
+def _stamp_edits(plan: _Plan, stamp: Optional[tuple]) -> int:
+    """Write the attribute and time `stamp` (a clock's `record_as=`) to the edges a plan ends,
+    giving the type record of the edits."""
+    if stamp is None:
+        return 0
+    name, value = stamp
+    for edge_id in plan.ends:
+        plan.edits.setdefault(edge_id, {})[name] = value
+    return _record_number({name: _value_dtype(value)})
+
+
+def end_edges(
+    graph: "Graph", edges, at, dry_run: bool = False, stamp: Optional[tuple] = None
+) -> Changes:
+    """End open edges at a time (`g.time.end_edges()`), writing `stamp`, `(attribute, time)`,
+    to them if it's given."""
     ids = _edge_ids(edges)
     code = _code(
         "G.time.end_edges",
@@ -2048,13 +2070,21 @@ def end_edges(graph: "Graph", edges, at, dry_run: bool = False) -> Changes:
                 )
             plan.ends[edge_id] = end_value
             plan.ended.append(edge_id)
-        _write_edges(run, plan, 0)
+        _write_edges(run, plan, _stamp_edits(plan, stamp))
 
     return _execute(graph, "end_edges", code, dry_run, body)
 
 
-def end_nodes(graph: "Graph", nodes, at, end_edges: bool = False, dry_run: bool = False) -> Changes:
-    """End nodes at a time (`g.time.end_nodes()`)."""
+def end_nodes(
+    graph: "Graph",
+    nodes,
+    at,
+    end_edges: bool = False,
+    dry_run: bool = False,
+    stamp: Optional[tuple] = None,
+) -> Changes:
+    """End nodes at a time (`g.time.end_nodes()`), writing `stamp`, `(attribute, time)`, to them
+    (and the edges they end) if it's given."""
     if isinstance(nodes, (str, int)) and not isinstance(nodes, bool):
         nodes = [nodes]
     nodes = list(nodes)
@@ -2071,6 +2101,7 @@ def end_nodes(graph: "Graph", nodes, at, end_edges: bool = False, dry_run: bool 
         run.changes.at = start_value
         plan = _NodePlan()
         plan.end_edges = end_edges
+        plan.stamp = stamp
         config = run.config
         starts, ends = {}, {}
         if config["node_time"] is not None:
