@@ -4,6 +4,7 @@ import datetime as dt
 import warnings
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import polars as pl
 import pytest
 from hypothesis import given, settings
@@ -1431,6 +1432,25 @@ class TestWindows:
             w.metrics("count_edges", errors="ignore")
         with pytest.raises(ValueError, match=r"assortativity\(\) needs attribute=; give it as"):
             w.metrics("assortativity")
+
+    def test_metrics_must_be_single_values(self):
+        w = self.month_edges().time.windows(every="1mo")
+        with pytest.raises(TypeError, match="'pagerank' gave a Graph, not a single value"):
+            w.metrics("pagerank")
+        with pytest.raises(TypeError, match="'ranks' gave a Graph"):
+            w.metrics("count_edges", ranks="pagerank", errors="null")
+        with pytest.raises(TypeError, match="'ranks' gave a dict"):
+            w.metrics(ranks=lambda sub: {"A": 1.0})
+        with pytest.raises(TypeError, match="'pair' gave a tuple"):
+            w.metrics(pair=lambda sub: (1, 2))
+        frame = w.metrics(
+            half=lambda sub: sub.count_nodes() / 2,
+            dense=lambda sub: np.float64(sub.density()) if sub.count_nodes() > 1 else None,
+            when=lambda sub: dt.date(2024, 1, 1),
+        )
+        assert frame.schema["half"] == pl.Float64
+        assert frame.schema["dense"] == pl.Float64
+        assert frame.schema["when"] == pl.Date
 
     def test_aware_windows_follow_the_zone(self):
         tz = ZoneInfo("America/Toronto")
