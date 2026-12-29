@@ -43,6 +43,7 @@ _NODES = ("existing", "active", "all")
 _OBJECTIVES = ("earliest", "latest", "fastest", "fewest_hops")
 _DERIVES = ("source", "target", "later")
 _VIOLATIONS = ("allow", "raise")
+_UNTIMED = ("never", "always")
 _NODE_START_DEFAULTS = ("unknown", "beginning")
 
 # Polars duration units: the fixed ones as lengths of time, and the calendar ones in months
@@ -83,6 +84,7 @@ class TimeConfig:
     node_start_default: str = "unknown"
     end_inclusive: Any = False
     open_end: Any = None
+    untimed: str = "never"
 
 
 # --- Reading times ----------------------------------------------------------------------------
@@ -143,6 +145,7 @@ class _Times:
             config["node_start_default"],
             _inclusive_setting(config["end_inclusive"]),
             config["open_end"],
+            config["untimed"],
         )
         self.order = order
         kind = config["kind"]
@@ -515,6 +518,7 @@ def set_time(
     order=None,
     end_inclusive=None,
     open_end=None,
+    untimed: str = "never",
     warn_open: bool = True,
     require_timed: bool = True,
 ) -> "Graph":
@@ -535,7 +539,7 @@ def set_time(
             start = node_time
     if start is None:
         given = (end, node_time, node_end, order, end_inclusive, open_end)
-        if any(value is not None for value in given):
+        if any(value is not None for value in given) or untimed != "never":
             raise ValueError("set_time() needs start=, the attribute that holds the edges' time")
         graph._graph._clear_time()
         return graph
@@ -561,13 +565,15 @@ def set_time(
         raise ValueError("node_start_default='beginning' needs node_time=")
     if violations not in _VIOLATIONS:
         raise ValueError(f"violations= must be 'allow' or 'raise', not {violations!r}")
+    if untimed not in _UNTIMED:
+        raise ValueError(f"untimed= must be 'never' or 'always', not {untimed!r}")
     if order is not None:
         order = _stages(order)
     end_length = _end_length(end_inclusive)
     if (end_inclusive is not None or open_end is not None) and end is None and node_end is None:
         setting = "end_inclusive=" if end_inclusive is not None else "open_end="
         raise ValueError(f"{setting} needs end= or node_end=, the attributes that hold the ends")
-    untimed, n_with_end, n_declared, n_violations, notes = graph._graph._set_time(
+    untimed_ids, n_with_end, n_declared, n_violations, notes = graph._graph._set_time(
         start,
         end,
         transit=span == "transit",
@@ -580,6 +586,7 @@ def set_time(
         end_inclusive=end_inclusive if isinstance(end_inclusive, bool) else None,
         end_length=end_length,
         open_end=open_end,
+        untimed_always=untimed == "always",
         require_timed=require_timed,
     )
     if end is not None and n_with_end == 0 and warn_open:
@@ -587,8 +594,8 @@ def set_time(
             f"no edge has the attribute {end!r}, so every span is open",
             stacklevel=user_stacklevel(),
         )
-    if untimed:
-        n = len(untimed)
+    if untimed_ids and untimed == "never":
+        n = len(untimed_ids)
         one = n == 1
         if edge_time_from is None:
             why = f"{'has' if one else 'have'} no {start!r}"
@@ -603,7 +610,8 @@ def set_time(
             why = f"{'is' if one else 'are'} untimed, since {whose} no {node_time!r},"
         warnings.warn(
             f"{n} edge{'' if one else 's'} {why} and {'is' if one else 'are'} left out of every "
-            "view and journey (g.time.untimed() lists them)",
+            "view and journey (g.time.untimed() lists them; untimed='always' keeps them in "
+            "every one)",
             stacklevel=user_stacklevel(),
         )
     if node_time is not None and n_declared == 0:
@@ -694,11 +702,14 @@ def _column_kind(dtype) -> tuple[Optional[str], Any]:
     return None, None
 
 
-def _between_filter(schema, time: str, end: Optional[str], lo, hi, end_inclusive, open_end):
+def _between_filter(
+    schema, time: str, end: Optional[str], lo, hi, end_inclusive, open_end, untimed: str
+):
     """
     A filter that keeps at least the events of a window `[lo, hi]` (either `None` for no
     bound) and drops most of the others, so that a large file isn't read whole, or `None` when
-    the time column's type doesn't allow one. The exact window is applied afterwards.
+    the time column's type doesn't allow one. The exact window is applied afterwards, and with
+    `untimed="always"`, the events with no time are in every window.
     """
     dtype = schema[time]
     kind, tzinfo = _column_kind(dtype)
@@ -723,6 +734,10 @@ def _between_filter(schema, time: str, end: Optional[str], lo, hi, end_inclusive
             length = _end_length(end_inclusive)
             low = lo if length is None else lo - dt.timedelta(microseconds=length)
             conditions.append(pl.col(end).is_null() | (pl.col(end) >= literal(low)))
+    if untimed == "always":
+        if len(conditions) == 1:
+            return None
+        return pl.col(time).is_null() | pl.all_horizontal(conditions[1:])
     return pl.all_horizontal(conditions)
 
 
@@ -766,6 +781,7 @@ def from_events(
     violations: str = "allow",
     end_inclusive=None,
     open_end=None,
+    untimed: str = "never",
     graph_name: Optional[str] = None,
     nodes=None,
     node_key: str = "label",
@@ -807,7 +823,9 @@ def from_events(
         if len(between) != 2:
             raise ValueError("between= must be a (start, end) pair, with None for no bound")
         window = tuple(between)
-        condition = _between_filter(schema, time, end, *window, end_inclusive, open_end)
+        condition = _between_filter(
+            schema, time, end, *window, end_inclusive, open_end, untimed
+        )
         if condition is not None:
             frame = frame.filter(condition)
     if isinstance(frame, pl.LazyFrame):
@@ -853,6 +871,7 @@ def from_events(
             order=order,
             end_inclusive=end_inclusive,
             open_end=open_end,
+            untimed=untimed,
             warn_open=False,
         )
         return graph, mark
@@ -1228,6 +1247,8 @@ class TimeAccessor:
         if n_open:
             timed += f" ({n_open} open)"
         counts = f"  counts: {timed}, {len(times.untimed)} untimed"
+        if config.untimed == "always":
+            counts += " (always present)"
         if config.node_time is not None:
             n = len(self._g._graph._time_violations())
             counts += f", {n} violation{'s' if n != 1 else ''}"
@@ -1257,7 +1278,8 @@ class TimeAccessor:
         The IDs of the edges that have no time.
 
         An edge whose start attribute is missing or null is untimed: it stays in the graph, and
-        static methods see it, but no window, view or journey includes it.
+        static methods see it, but no window, view or journey includes it, unless
+        `set_time(untimed="always")` has it present at every time.
 
         Returns
         -------
@@ -1620,6 +1642,9 @@ class TimeAccessor:
         undirected graph, an edge can be crossed either way. Over stages, a transit span arrives
         at its last stage, waits are counted in stages, so `max_wait=0` keeps the journey
         within one stage, and time ends at the last stage, so an open span lasts until then.
+        With `set_time(untimed="always")`, an untimed edge can be crossed at any time, as a
+        presence span over all of time, so with no `start=`, a node reached by untimed edges
+        alone has a null arrival: it's reached from the beginning.
 
         Parameters
         ----------
@@ -1660,8 +1685,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans with float times and `strict=True` or a
-            `min_wait=`, which journeys don't support yet.
+            With `max_wait=` over presence spans (or untimed edges, under `untimed="always"`)
+            with float times and `strict=True` or a `min_wait=`, or over transit spans and
+            untimed edges, which journeys don't support yet.
 
         See Also
         --------
@@ -1753,8 +1779,9 @@ class TimeAccessor:
             A row for each node that can reach the target (the target first), latest departure
             first: `id`, `label`, `departure` (the latest possible; for the target, `deadline`),
             `hops` and `via` (the ID of the journey's first edge; null for the target). A
-            departure is null when there's no latest one (a presence span that's still open,
-            with no deadline, though over stages it's the last stage). A presence span `[s, e)`
+            departure is null when there's no latest one (a presence span that's still open, or
+            an untimed edge under `untimed="always"`, with no deadline, though over stages it's
+            the last stage). A presence span `[s, e)`
             can be left at most at the last time before `e`: `e - 1` for integers and dates, a
             microsecond before for datetimes and durations, and the float just below `e` (say,
             `2.4999999999999996` for `2.5`); with `end_inclusive=`, at `e`. Nodes that can't
@@ -1769,8 +1796,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans with float times and `strict=True` or a
-            `min_wait=`, which journeys don't support yet.
+            With `max_wait=` over presence spans (or untimed edges, under `untimed="always"`)
+            with float times and `strict=True` or a `min_wait=`, or over transit spans and
+            untimed edges, which journeys don't support yet.
 
         See Also
         --------
@@ -1863,8 +1891,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`, or `objective="fastest"` over stages.
         NotImplementedError
-            With `max_wait=` or `objective="fastest"` over presence spans with float times and
-            `strict=True` or a `min_wait=`, which journeys don't support yet.
+            With `max_wait=` or `objective="fastest"` over presence spans (or untimed edges,
+            under `untimed="always"`) with float times and `strict=True` or a `min_wait=`, or
+            over transit spans and untimed edges, which journeys don't support yet.
 
         Examples
         --------
