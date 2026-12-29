@@ -173,6 +173,8 @@ pub struct TimeConfig {
     pub inclusive: Inclusive,
     /// A placeholder end that means a span or lifetime is still open (`9999-12-31`), or `None`
     pub open_end: Option<Py<PyAny>>,
+    /// Whether the untimed edges are present at every time, in every view and journey
+    pub untimed_always: bool,
 }
 
 impl TimeConfig {
@@ -191,6 +193,7 @@ impl TimeConfig {
             from_beginning: self.from_beginning,
             inclusive: self.inclusive,
             open_end: self.open_end.as_ref().map(|v| v.clone_ref(py)),
+            untimed_always: self.untimed_always,
         }
     }
 
@@ -1491,6 +1494,7 @@ pub(crate) struct TimeSpec {
     /// Whether ends are inclusive, by default only for stages
     pub inclusive: Option<Inclusive>,
     pub open_end: Option<Py<PyAny>>,
+    pub untimed_always: bool,
 }
 
 /// What `set_time()` found: the untimed edges' IDs (in increasing order), the number of edges
@@ -1704,6 +1708,7 @@ impl Graph {
             from_beginning: spec.from_beginning,
             inclusive,
             open_end: spec.open_end,
+            untimed_always: spec.untimed_always,
         };
         let read = self.read_times(py, config, scan, true)?;
         if require_timed && read.untimed.len() == self.edges.len() {
@@ -2707,8 +2712,8 @@ impl Graph {
 
     /// The configuration as a dict: `start`, `end`, `span`, `node_time`, `node_end`, `kind`
     /// (`"datetime"`, `"date"`, `"duration"`, `"int"`, `"float"` or `"ordinal"`), `tzinfo`,
-    /// `order` (the stages, or `None`), `edge_time_from`, `violations` and
-    /// `node_start_default`
+    /// `order` (the stages, or `None`), `edge_time_from`, `violations`, `node_start_default`,
+    /// `end_inclusive`, `end_unit`, `open_end` and `untimed` (`"always"` or `"never"`)
     pub(crate) fn time_config_dict<'py>(
         &self,
         py: Python<'py>,
@@ -2753,6 +2758,12 @@ impl Graph {
         }
         dict.set_item("end_unit", config.end_unit())?;
         dict.set_item("open_end", config.open_end.as_ref().map(|v| v.bind(py)))?;
+        let untimed = if config.untimed_always {
+            "always"
+        } else {
+            "never"
+        };
+        dict.set_item("untimed", untimed)?;
         Ok(Some(dict))
     }
 
@@ -2839,8 +2850,8 @@ impl Graph {
     /// The graph in a window of time from `lo` to `hi`, values of the graph's type or `None`,
     /// with `closed` as in Polars: the edges whose times meet the window, and the nodes that
     /// `nodes` picks (`"active"`, the ends of those edges; `"existing"`, those whose lifetimes
-    /// meet the window too; or `"all"`). The view keeps the IDs, labels and attributes, and
-    /// the configuration.
+    /// meet the window too; or `"all"`). With `untimed="always"`, the untimed edges are in
+    /// every view. The view keeps the IDs, labels and attributes, and the configuration.
     pub(crate) fn view_in_time(
         &self,
         py: Python<'_>,
@@ -2851,7 +2862,17 @@ impl Graph {
     ) -> PyResult<Graph> {
         let config = self.configured()?.clone();
         let bounds = Bounds::new(&config, lo, hi, closed)?;
-        let positions = self.time_index().positions(&bounds);
+        let mut positions = self.time_index().positions(&bounds);
+        if config.untimed_always {
+            let untimed = |p: &usize| {
+                self.edges[*p]
+                    .time
+                    .as_ref()
+                    .is_none_or(|t| t.start.is_none())
+            };
+            positions.extend((0..self.edges.len()).filter(untimed));
+            positions.sort_unstable();
+        }
         let mut ids: Vec<u64> = match nodes {
             "all" => self.nodes.keys().copied().collect(),
             _ => {
