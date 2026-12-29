@@ -1909,6 +1909,8 @@ class TimeWindows:
             metric of an empty one): `"null"` (the default) gives a null there, and `"raise"`
             raises the error. An error raised in a function's own code (rather than by a method
             it calls) is likelier a mistake, so with `"null"` it also gives a warning.
+            A metric that gives something other than a single value, such as the dict of
+            `"pagerank"`, raises a `TypeError` either way.
         **named
             Metrics as `name=metric`, for a column of that name.
 
@@ -1982,6 +1984,11 @@ class TimeWindows:
                         first, count = foreign.get(name, (err, 0))
                         foreign[name] = (first, count + 1)
                     value = None
+                if not _scalar(value):
+                    raise TypeError(
+                        f"the metric {name!r} gave a {type(value).__name__}, not a single value; "
+                        f"give it as a function that reduces it, as {name}=lambda sub: ..."
+                    )
                 values[name].append(value)
         for name, (err, count) in foreign.items():
             warnings.warn(
@@ -1996,6 +2003,14 @@ class TimeWindows:
             frame = [self._times.series("start", starts), self._times.series("end", ends)]
         frame += [pl.Series(name, values[name], strict=False) for name in names]
         return pl.DataFrame(frame)
+
+
+def _scalar(value: Any) -> bool:
+    """Whether a metric's value is a single value, for a column of `metrics()`."""
+    single = (numbers.Number, str, bytes, dt.date, dt.time, dt.timedelta)
+    if value is None or isinstance(value, single):
+        return True
+    return getattr(value, "ndim", None) == 0  # a NumPy scalar
 
 
 def _raised_here(err: Exception) -> bool:
