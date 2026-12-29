@@ -823,9 +823,7 @@ def from_events(
         if len(between) != 2:
             raise ValueError("between= must be a (start, end) pair, with None for no bound")
         window = tuple(between)
-        condition = _between_filter(
-            schema, time, end, *window, end_inclusive, open_end, untimed
-        )
+        condition = _between_filter(schema, time, end, *window, end_inclusive, open_end, untimed)
         if condition is not None:
             frame = frame.filter(condition)
     if isinstance(frame, pl.LazyFrame):
@@ -1019,8 +1017,8 @@ def _stages(order) -> list[str]:
 
 class Changes:
     """
-    What a sync, a change feed or an ending changed: the IDs of the edges and nodes it touched,
-    by what happened to them.
+    What a sync, a change feed, an ending or a prune changed: the IDs of the edges and nodes it
+    touched, by what happened to them.
 
     Printing it gives a one-line summary, such as `sync at 2024-02-01: 120 started, 14 ended,
     9 changed`. Edge IDs are those the edges have after the change (for a dry run, those they
@@ -1040,8 +1038,8 @@ class Changes:
         The edges given new values in place: values that aren't tracked, or any values of an
         edge that started at the time of the change.
     deleted
-        The edges removed, since they would have ended at their start (they started at the time
-        of the change).
+        The edges removed: by a sync or a change feed, those that would have ended at their start
+        (they started at the time of the change), and by a prune, those over before its time.
     nodes_added
         The nodes added.
     nodes_returned
@@ -1049,7 +1047,9 @@ class Changes:
     nodes_ended
         The nodes ended.
     nodes_updated
-        The nodes given new values in place.
+        The nodes given new values in place (by a prune, a later start).
+    nodes_deleted
+        The nodes a prune removed.
     violations
         The number of edges the change put outside the lifetime of an end (see
         `g.time.violations()`).
@@ -1092,6 +1092,7 @@ class Changes:
         "nodes_returned",
         "nodes_ended",
         "nodes_updated",
+        "nodes_deleted",
         "violations",
     )
 
@@ -1109,6 +1110,7 @@ class Changes:
         self.nodes_returned: list[int] = []
         self.nodes_ended: list[int] = []
         self.nodes_updated: list[int] = []
+        self.nodes_deleted: list[int] = []
         self.violations = 0
 
     def __bool__(self) -> bool:
@@ -1120,7 +1122,7 @@ class Changes:
             n = len(getattr(self, name))
             if n:
                 parts.append(f"{n} {name}")
-        for name in ("added", "returned", "ended", "updated"):
+        for name in ("added", "returned", "ended", "updated", "deleted"):
             n = len(getattr(self, f"nodes_{name}"))
             if n:
                 parts.append(f"{n} node{'s' if n != 1 else ''} {name}")
@@ -1130,7 +1132,9 @@ class Changes:
         return parts
 
     def __repr__(self) -> str:
-        if self.since is not None and self.since != self.at:
+        if self.method == "prune":
+            head = f"prune before {_shown(self.at)}"
+        elif self.since is not None and self.since != self.at:
             head = f"{self.method} from {_shown(self.since)} to {_shown(self.at)}"
         elif self.at is not None:
             head = f"{self.method} at {_shown(self.at)}"
@@ -1258,6 +1262,8 @@ class TimeAccessor:
             from edgecase._sync import _syncs_shown
 
             lines.append(f"  syncs:  {_syncs_shown(state.times)}")
+        if state is not None and state.pruned is not None:
+            lines.append(f"  pruned: before {_shown(state.pruned[1])}")
         if config.node_time is not None:
             lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
@@ -2304,13 +2310,13 @@ class TimeAccessor:
 
     def revert_last(self) -> "Graph":
         """
-        Undo the last sync, change feed or ending.
+        Undo the last sync, change feed, ending or prune.
 
-        `time.sync()`, `time.apply_changes()`, their node counterparts and `time.end_edges()`
-        and `time.end_nodes()` keep what they changed, so the last of them can be undone: its
-        new edges and nodes are removed, the edges it removed come back with their IDs, and
-        the attributes it changed (and the graph's time configuration, if it set one) are as
-        they were. It's recorded as a step of its own.
+        `time.sync()`, `time.apply_changes()`, their node counterparts, `time.end_edges()`,
+        `time.end_nodes()` and `time.prune()` keep what they changed, so the last of them can
+        be undone: its new edges and nodes are removed, the edges and nodes it removed come
+        back with their IDs, and the attributes it changed (and the graph's time configuration,
+        if it set one) are as they were. It's recorded as a step of its own.
 
         Only the last change can be undone, and only while nothing else has changed the graph
         since.
@@ -2668,6 +2674,73 @@ class TimeAccessor:
         from edgecase import _sync
 
         return _sync.end_nodes(self._g, nodes, at, end_edges=end_edges)
+
+    def prune(self, before: Any, drop_isolated: bool = False, dry_run: bool = False) -> Changes:
+        """
+        Delete the history before a time.
+
+        A graph kept up to date, by syncs, change feeds or a clock, keeps its whole history;
+        pruning keeps what's needed from a time on. Removed are the events before `before` and
+        the spans that ended at or before it (a span still open, or ending after it, stays
+        whole), the nodes whose lifetimes ended by then, with their edges, and, for a node that
+        left and came back, the spans of its lifetime before then (it starts again when it last
+        came back). Untimed edges stay. So from `before` on, the graph has the edges and the
+        lifetimes it had, and views, windows and journeys from then are as they were (but a
+        start inferred from a node's first edge is now inferred from its first edge left).
+
+        The time is kept, and the graph's summary (`g.time`) shows it. `time.revert_last()`
+        undoes a prune.
+
+        Parameters
+        ----------
+        before
+            The time from which the history is kept.
+        drop_isolated
+            Whether the nodes left with no edges by the prune, and with no lifetime of their
+            own, are removed too. Default is `False`.
+        dry_run
+            Whether to only say what the prune would remove, leaving the graph as it is.
+            Default is `False`.
+
+        Returns
+        -------
+        Changes
+            The edges and nodes removed (`deleted` and `nodes_deleted`) and the nodes given a
+            later start (`nodes_updated`).
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time.
+
+        Examples
+        --------
+        Calls on four days, of which a dry run says what pruning before the 3rd would take:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "source": ["A", "B", "B", "C"],
+            "target": ["B", "C", "D", "D"],
+            "day": [dt.date(2024, 1, d) for d in (1, 2, 3, 4)],
+        })
+        g = ec.Graph(edges_df=calls, directed=True).set_time("day")
+        g.time.prune(dt.date(2024, 1, 3), dry_run=True)
+        ```
+
+        Pruned, the graph keeps the calls from the 3rd on, and A, with no calls left, goes too:
+
+        ```{python}
+        g.time.prune(dt.date(2024, 1, 3), drop_isolated=True)
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.prune(self._g, before, drop_isolated=drop_isolated, dry_run=dry_run)
 
     def node_lifetimes(self) -> pl.DataFrame:
         """
