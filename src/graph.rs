@@ -2986,13 +2986,14 @@ impl Graph {
     /// dated by its ends' starts; with `raise_violations`, an edge outside an end's lifetime
     /// is an error, now and on later writes; with `from_beginning`, a node's start that isn't
     /// declared is the beginning rather than its first edge's. `end_inclusive` makes ends
-    /// inclusive (by a unit, or by `end_length` microseconds), and an end equal to `open_end`
-    /// leaves its span open. Also returns warnings about the times, for Python to issue.
+    /// inclusive (by a unit, or by `end_length` microseconds), an end equal to `open_end`
+    /// leaves its span open, and `untimed_always` has the untimed edges present at every time.
+    /// Also returns warnings about the times, for Python to issue.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
         node_end=None, order=None, edge_time_from=None, raise_violations=false,
         from_beginning=false, end_inclusive=None, end_length=None, open_end=None,
-        require_timed=true))]
+        untimed_always=false, require_timed=true))]
     fn py_set_time(
         &mut self,
         py: Python,
@@ -3008,6 +3009,7 @@ impl Graph {
         end_inclusive: Option<bool>,
         end_length: Option<i64>,
         open_end: Option<Py<PyAny>>,
+        untimed_always: bool,
         require_timed: bool,
     ) -> PyResult<TimeCounts> {
         let derive = edge_time_from.as_deref().map(Derive::parse).transpose()?;
@@ -3029,6 +3031,7 @@ impl Graph {
             from_beginning,
             inclusive,
             open_end,
+            untimed_always,
         };
         self.set_time_config(py, spec, require_timed)
     }
