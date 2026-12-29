@@ -1203,7 +1203,13 @@ class TimeAccessor:
         return _Times(self._g, config)
 
     def __repr__(self) -> str:
+        clock = self._g._clock
         if self._g._graph._time_config() is None:
+            if clock is not None:
+                return (
+                    f"<TimeAccessor: no time is set yet; the clock ({clock.describe()}) sets it "
+                    "with the first change>"
+                )
             return f"<TimeAccessor: {NO_TIME}>"
         times = self._times()
         config = times.config
@@ -1264,6 +1270,8 @@ class TimeAccessor:
             lines.append(f"  syncs:  {_syncs_shown(state.times)}")
         if state is not None and state.pruned is not None:
             lines.append(f"  pruned: before {_shown(state.pruned[1])}")
+        if clock is not None:
+            lines.append(f"  clock:  {clock.describe()}")
         if config.node_time is not None:
             lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
@@ -2584,7 +2592,113 @@ class TimeAccessor:
             dry_run=dry_run,
         )
 
-    def end_edges(self, edges: Union[int, Sequence[int]], at: Any) -> Changes:
+    def clock(
+        self,
+        t: Any,
+        history: Optional[bool] = None,
+        track: Optional[Union[str, Sequence[str]]] = None,
+        record_as: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Set the graph's clock, a current time that the changes made under it are stamped with.
+
+        An application that builds a graph as data comes in (a Shiny app, a notebook following
+        a feed) knows when each change happens but has no table of changes to hand over. Under
+        a clock, `add_node()` and `add_nodes()` start the nodes' lifetimes at the clock's time
+        (a node that ended and is added again comes back, with a gap), `add_edge()` and
+        `add_edges()` open spans then (or record events, on a graph of events), and
+        `time.end_edges()` and `time.end_nodes()` end them then, so the graph keeps its history
+        as `time.sync()` does. A call given its own time (the start attribute, as `ts=...`)
+        keeps it. The clock stays where it's set until it's set again, and it only moves
+        forward.
+
+        On a graph without time, the first change under the clock gives it time, as spans with
+        `valid_from` and `valid_to` (lifetimes too, with nodes); a string is then read as an ISO
+        date or datetime.
+
+        With history kept (the default), the deletes (`delete_node()`, `delete_edge()` and the
+        others) raise, since they would erase the graph's past; end the nodes or edges instead.
+        On a graph of events, edges can still be deleted, since an event has nothing to end.
+        `set_edge_attrs()` of an attribute in `track=` ends each current edge whose value
+        changes and starts a new version, with a new ID, as a sync does; other attributes are
+        edited in place.
+
+        Each call's step in the log keeps the clock's time (see `print_steps()`), and the
+        graph's summary (`g.time`) shows the clock. Views and new graphs made from the graph
+        don't have its clock.
+
+        Parameters
+        ----------
+        t
+            The time: a value of the graph's times (or a string it reads), `"now"` (the time
+            when each call is made, in the graph's time zone, for a graph of datetimes or
+            dates), a function that gives the time for each call, or `None` to stop the clock.
+        history
+            Whether the graph keeps its history: with `False`, deletes delete and attributes
+            are edited in place. Default is `True`, or the clock's setting.
+        track
+            The attributes whose changes by `set_edge_attrs()` start new versions of the
+            edges. Default is none, or the clock's setting.
+        record_as
+            An attribute to write the clock's time to on whatever each call adds or ends (as
+            when a change was learned of, while the calls give their own times). Default is
+            none, or the clock's setting.
+
+        Returns
+        -------
+        Graph
+            The graph, for chaining.
+
+        Raises
+        ------
+        ValueError
+            If the time is before the clock's, the graph has edges but no time, its spans are
+            trips (`span='transit'`), or `track=` is given with `history=False`.
+
+        Examples
+        --------
+        A graph built under a clock: three nodes and two links on 1 March, then, on the 4th,
+        the A to B link ends and A links to C:
+
+        ```{python}
+        import edgecase as ec
+
+        g = (
+            ec.Graph(directed=True)
+            .time.clock("2024-03-01")
+            .add_nodes(["A", "B", "C"])
+            .add_edges([("A", "B"), ("B", "C")])
+            .time.clock("2024-03-04")
+        )
+        g.time.end_edges(1)
+        g.add_edge("A", "C")
+        g.get_edge_df(labels=True)
+        ```
+
+        The graph keeps the links of 2 March, and each step its time:
+
+        ```{python}
+        g.time.at("2024-03-02").get_edge_df(labels=True)
+        ```
+
+        ```{python}
+        g.print_steps()
+        ```
+
+        A tracked attribute keeps its history too: B to C's status changes on the 6th, and the
+        link of before stays as it was:
+
+        ```{python}
+        g.time.clock("2024-03-06", track="status")
+        g.set_edge_attrs("status", "slow", edge_ids=[2])
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase._clock import set_clock
+
+        return set_clock(self._g, t, history=history, track=track, record_as=record_as)
+
+    def end_edges(self, edges: Union[int, Sequence[int]], at: Any = None) -> Changes:
         """
         End open edges at a time.
 
@@ -2597,7 +2711,8 @@ class TimeAccessor:
         edges
             An edge ID, or a list of them.
         at
-            The time they end.
+            The time they end. Under a clock (`time.clock()`), it's the clock's time by
+            default; otherwise it must be given.
 
         Returns
         -------
@@ -2609,6 +2724,8 @@ class TimeAccessor:
         ValueError
             If the graph has no time, or an edge is untimed, has ended or starts at or after
             `at`.
+        TypeError
+            If `at` isn't given and the graph has no clock.
         KeyError
             If an edge doesn't exist.
 
@@ -2626,10 +2743,30 @@ class TimeAccessor:
         """
         from edgecase import _sync
 
-        return _sync.end_edges(self._g, edges, at)
+        return self._clocked(_sync.end_edges, "edges", edges, at)
+
+    def _clocked(self, end, what: str, items, at, **settings) -> Changes:
+        """`end()` of `items` at `at`, which under a clock defaults to its time (and the clock's
+        `record_as=` attribute is written)."""
+        graph = self._g
+        if graph._clock is None:
+            if at is None:
+                raise TypeError(
+                    f"end_{what}() needs at=, the time the {what} end, since the graph has no "
+                    "clock (time.clock()) to end them at its time"
+                )
+            return end(graph, items, at, **settings)
+        from edgecase._clock import stamping
+
+        with stamping(graph) as stamp:
+            stamped = None if stamp.record_as is None else (stamp.record_as, stamp.value)
+            return end(graph, items, stamp.value if at is None else at, stamp=stamped, **settings)
 
     def end_nodes(
-        self, nodes: Union[int, str, Sequence[Union[int, str]]], at: Any, end_edges: bool = False
+        self,
+        nodes: Union[int, str, Sequence[Union[int, str]]],
+        at: Any = None,
+        end_edges: bool = False,
     ) -> Changes:
         """
         End nodes at a time.
@@ -2644,7 +2781,8 @@ class TimeAccessor:
         nodes
             A node (ID or label), or a list of them.
         at
-            The time they end.
+            The time they end. Under a clock (`time.clock()`), it's the clock's time by
+            default; otherwise it must be given.
         end_edges
             Whether the nodes' open edges end with them. Default is `False`.
 
@@ -2657,6 +2795,8 @@ class TimeAccessor:
         ------
         ValueError
             If the graph has no time, or a node has ended or starts at or after `at`.
+        TypeError
+            If `at` isn't given and the graph has no clock.
         NodeNotFoundError
             If a node doesn't exist.
 
@@ -2673,7 +2813,7 @@ class TimeAccessor:
         """
         from edgecase import _sync
 
-        return _sync.end_nodes(self._g, nodes, at, end_edges=end_edges)
+        return self._clocked(_sync.end_nodes, "nodes", nodes, at, end_edges=end_edges)
 
     def prune(self, before: Any, drop_isolated: bool = False, dry_run: bool = False) -> Changes:
         """
