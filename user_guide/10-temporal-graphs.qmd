@@ -368,6 +368,36 @@ To be in Dunmore by 9:05 with five minutes for each change, Ashby has to be left
 rail.time.latest_departure("Dunmore", deadline="2024-05-06T09:05", min_wait="5m")
 ```
 
+### Edges present at every time
+
+Some edges have no time of their own but are there all along: a family tie among jobs, a road
+among timetabled trips. An edge with no time is outside time by default, so no view or journey
+includes it, and `set_time()` warns about it. `untimed="always"` makes such edges present at
+every time instead. Suppose Ann and Ed are siblings, and the practice passes between them too:
+
+```{python}
+siblings = pl.DataFrame([("Ann", "Ed", None, None)], schema=jobs.schema, orient="row")
+kin = ec.Graph.from_events(
+    pl.concat([jobs, siblings]), source="person", target="company", time="start", end="end",
+    directed=False, end_inclusive=True, open_end=dt.date(9999, 12, 31), untimed="always",
+)
+kin.time.earliest_arrival("Ann")
+```
+
+Through Ed, the practice reaches Core when Ed joins it in 2016, and Di at Core in 2019, four
+years sooner than before. Ed's arrival is null: the tie can be crossed at any moment, and with
+no `start=`, the journey starts at no particular time. With `start=`, it's crossed then:
+
+```{python}
+kin.time.path("Ann", "Di", start="2017-01-01")
+```
+
+Views include the tie at every time, even before anyone had a job:
+
+```{python}
+kin.time.at("2014-06-01").get_edge_df(labels=True)
+```
+
 ## Node lifetimes
 
 Nodes can have times as well. A paper exists from the year it's published, a company from its
@@ -684,8 +714,9 @@ edges: views, subsets such as `subgraph()` and `k_core()`, copies such as `rever
 `to_undirected()`, and merges such as `contract_nodes()`. Edges that such a method makes up, such as
 those of `transitive_closure()`, have no time, and graphs of new edges, such as `line_graph()`, have
 no time configuration. An edge with no time stays in the graph, and static methods see it, but no
-window, view, or journey includes it; [`untimed()`](../reference/temporal.TimeAccessor.qmd#untimed)
-lists them. `set_time(None)` makes the graph static again, leaving the attributes as they are.
+window, view, or journey includes it, unless `set_time()` was given `untimed="always"`;
+[`untimed()`](../reference/temporal.TimeAccessor.qmd#untimed) lists them. `set_time(None)` makes
+the graph static again, leaving the attributes as they are.
 
 The times are ordinary attributes too, so the static methods, the edge table, and Cypher queries
 read them as any other. This finds the messages of the second week:
@@ -705,6 +736,7 @@ chat.match(
 | Give an existing graph time | `set_time("attribute")`, with `end=` for spans |
 | Spans crossed at any moment, or end to end | `span="presence"` (the default) or `span="transit"` |
 | Inclusive ends and placeholder ends | `end_inclusive=True`, `open_end=dt.date(9999, 12, 31)` |
+| Edges with no time, present at every time | `untimed="always"` |
 | The graph over a period, up to a time, at a time | `g.time.window()`, `until()`, `at()` |
 | A metric over time | `g.time.windows(every=, period=, cumulative=).metrics(...)` |
 | How early each node can be reached | `g.time.earliest_arrival(source)` |
