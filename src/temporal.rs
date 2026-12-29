@@ -26,6 +26,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::graph::{Edge, Graph, Node};
 
 mod journeys;
+mod sync;
+
+pub(crate) use sync::{EdgeState, NodeKeys, NodeSpans};
 
 pub(crate) use journeys::{JourneyHops, JourneyRows};
 
@@ -224,12 +227,53 @@ impl EdgeTime {
 }
 
 /// A node's declared lifetime, `[start, end)`. A start of `None` is inferred (from the node's
-/// first edge), and an end of `None` means the node still exists.
+/// first edge), and an end of `None` means the node still exists. A node that left and came back
+/// has `gaps`, the times it was absent, `[start, end)` each, sorted and inside the lifetime; its
+/// attributes hold its first start and last end.
 #[derive(Clone, Debug)]
 pub struct NodeTime {
     pub config: Arc<TimeConfig>,
     pub start: Option<i64>,
     pub end: Option<i64>,
+    pub gaps: Vec<(i64, i64)>,
+}
+
+/// The gaps of a lifetime that are still inside it once it's `[start, end)`
+pub(crate) fn clip_gaps(
+    gaps: &[(i64, i64)],
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Vec<(i64, i64)> {
+    gaps.iter()
+        .copied()
+        .filter(|&(gs, ge)| start.is_none_or(|s| s < gs) && end.is_none_or(|e| ge < e))
+        .collect()
+}
+
+/// Whether an edge with the keys `start` and `end` (as for `outside()`) meets one of a node's
+/// gaps, when it was absent
+fn in_gap(start: i64, end: Option<i64>, gaps: &[(i64, i64)]) -> bool {
+    if end == Some(start) {
+        return gaps.iter().any(|&(gs, ge)| gs <= start && start < ge);
+    }
+    gaps.iter()
+        .any(|&(gs, ge)| start < ge && end.is_none_or(|e| e > gs))
+}
+
+/// The spans of a lifetime `[start, end)` with `gaps` taken out
+fn spans(
+    start: Option<i64>,
+    end: Option<i64>,
+    gaps: &[(i64, i64)],
+) -> Vec<(Option<i64>, Option<i64>)> {
+    let mut out = Vec::with_capacity(gaps.len() + 1);
+    let mut from = start;
+    for &(gs, ge) in gaps {
+        out.push((from, Some(gs)));
+        from = Some(ge);
+    }
+    out.push((from, end));
+    out
 }
 
 /// A float's key: its bits as an integer, with the negative floats' order reversed so that the
@@ -1232,8 +1276,11 @@ impl Read {
             let (Some(start), end) = edge_keys(kind, *read) else {
                 continue;
             };
-            let ends = [lifetime(edge.source), lifetime(edge.target)];
-            if ends.iter().any(|&l| outside(start, end, l)) {
+            let ends = [edge.source, edge.target];
+            if ends.iter().any(|&id| {
+                outside(start, end, lifetime(id))
+                    || in_gap(start, end, graph.kept_gaps(id, &self.config))
+            }) {
                 found.push((edge.id, position));
             }
         }
@@ -1247,7 +1294,7 @@ impl Read {
                 }
                 let ends = (edge.id, edge.source, edge.target);
                 return Err(graph
-                    .violation(py, &self.config, ends, start, end, &lifetimes)
+                    .violation(py, &self.config, ends, start, end, &lifetimes, false)
                     .expect("a violation"));
             }
         }
@@ -1393,6 +1440,7 @@ pub(crate) fn merged_node_time(
         config,
         start: start.map(|v| v.key(kind)),
         end: end.map(|v| v.key(kind)),
+        gaps: Vec::new(),
     }))
 }
 
@@ -1593,10 +1641,24 @@ impl Graph {
         let mut declared = read.nodes;
         for node in self.nodes.values_mut() {
             let (start, end) = declared.remove(&node.id).unwrap_or_default();
+            let (start, end) = (start.map(|v| v.key(kind)), end.map(|v| v.key(kind)));
+            // Gaps aren't in the attributes, and are kept while the lifetimes are read from the
+            // same attributes, as the same type
+            let gaps = match &node.time {
+                Some(old)
+                    if old.config.kind == kind
+                        && old.config.node_time == config.node_time
+                        && old.config.node_end == config.node_end =>
+                {
+                    clip_gaps(&old.gaps, start, end)
+                }
+                _ => Vec::new(),
+            };
             node.time = Some(Box::new(NodeTime {
                 config: config.clone(),
-                start: start.map(|v| v.key(kind)),
-                end: end.map(|v| v.key(kind)),
+                start,
+                end,
+                gaps,
             }));
         }
         self.time = Some(config);
@@ -1606,11 +1668,13 @@ impl Graph {
     }
 
     /// Record the time configuration, reading and checking every edge's and node's time. The
-    /// times are stages when `order` gives them, and otherwise of the type found.
+    /// times are stages when `order` gives them, and otherwise of the type found. With
+    /// `require_timed`, a graph with no timed edge is an error.
     pub(crate) fn set_time_config(
         &mut self,
         py: Python<'_>,
         spec: TimeSpec,
+        require_timed: bool,
     ) -> PyResult<TimeCounts> {
         let stages = spec.order.map(|labels| Arc::new(Stages::new(labels)));
         let scan = match &stages {
@@ -1642,7 +1706,7 @@ impl Graph {
             open_end: spec.open_end,
         };
         let read = self.read_times(py, config, scan, true)?;
-        if read.untimed.len() == self.edges.len() {
+        if require_timed && read.untimed.len() == self.edges.len() {
             let config = &read.config;
             let message = match (config.derive, config.node_time.as_deref()) {
                 (Some(derive), Some(node_time)) => {
@@ -1713,6 +1777,9 @@ impl Graph {
                 time.config = floats.clone();
                 convert(&mut time.start);
                 convert(&mut time.end);
+                for gap in &mut time.gaps {
+                    *gap = (float_key(gap.0 as f64), float_key(gap.1 as f64));
+                }
             }
         }
         self.time = Some(floats.clone());
@@ -1774,11 +1841,23 @@ impl Graph {
         let Some(config) = self.config_for(py, carried.as_ref().map(|t| &t.config))? else {
             return Ok(None);
         };
-        if let Some(time) = carried {
+        if let Some(time) = &carried {
             if set.is_none() && Arc::ptr_eq(&time.config, &config) {
-                return Ok(Some(time));
+                return Ok(carried);
             }
         }
+        // Gaps aren't in the attributes, so a node keeps its own while its lifetime is read the
+        // same way
+        let gaps = match carried {
+            Some(time)
+                if time.config.kind == config.kind
+                    && time.config.node_time == config.node_time
+                    && time.config.node_end == config.node_end =>
+            {
+                time.gaps
+            }
+            _ => Vec::new(),
+        };
         let mut scan = Scan::for_config(py, &config);
         let (start, end) = read_node(&mut scan, &config, id, attrs, set)?;
         if check && config.raise_violations {
@@ -1788,12 +1867,22 @@ impl Graph {
             let nodes = Overlay::from_iter([(id, keys)]);
             self.check_changes(py, &nodes, &FxHashMap::default(), floats)?;
         }
+        let floats = config.kind == TimeKind::Int && scan.kind() == Some(TimeKind::Float);
         let config = self.settle_kind(py, &scan)?;
         let kind = config.kind;
+        let (start, end) = (start.map(|v| v.key(kind)), end.map(|v| v.key(kind)));
+        let gaps: Vec<(i64, i64)> = match floats {
+            true => gaps
+                .into_iter()
+                .map(|(s, e)| (float_key(s as f64), float_key(e as f64)))
+                .collect(),
+            false => gaps,
+        };
         Ok(Some(Box::new(NodeTime {
             config,
-            start: start.map(|v| v.key(kind)),
-            end: end.map(|v| v.key(kind)),
+            start,
+            end,
+            gaps: clip_gaps(&gaps, start, end),
         })))
     }
 
@@ -1928,9 +2017,40 @@ impl Graph {
         time.map_or((None, None), |t| (t.start, t.end))
     }
 
+    /// Node `id`'s gaps, as keys of floats with `floats`
+    pub(crate) fn gaps(&self, id: u64, floats: bool) -> Vec<(i64, i64)> {
+        let Some(time) = self.nodes.get(&id).and_then(|n| n.time.as_ref()) else {
+            return Vec::new();
+        };
+        match floats {
+            true => time
+                .gaps
+                .iter()
+                .map(|&(s, e)| (float_key(s as f64), float_key(e as f64)))
+                .collect(),
+            false => time.gaps.clone(),
+        }
+    }
+
+    /// The gaps node `id` keeps when its lifetime is read under `config`, which are those it
+    /// has if it was read from the same attributes, as the same type
+    pub(crate) fn kept_gaps(&self, id: u64, config: &TimeConfig) -> &[(i64, i64)] {
+        match self.nodes.get(&id).and_then(|n| n.time.as_ref()) {
+            Some(time)
+                if time.config.kind == config.kind
+                    && time.config.node_time == config.node_time
+                    && time.config.node_end == config.node_end =>
+            {
+                &time.gaps
+            }
+            _ => &[],
+        }
+    }
+
     /// The error for edge `(ID, source, target)`, with the keys `start` and `end`, outside the
-    /// lifetime of one of its ends (the one `overlay` gives, or else its declared one); `None`
-    /// if it's in both
+    /// lifetime of one of its ends (the one `overlay` gives, or else its declared one) or in
+    /// one of its gaps (as keys of floats with `floats`); `None` if it's in both
+    #[allow(clippy::too_many_arguments)]
     fn violation(
         &self,
         py: Python<'_>,
@@ -1939,20 +2059,27 @@ impl Graph {
         start: Option<i64>,
         end: Option<i64>,
         overlay: &Overlay,
+        floats: bool,
     ) -> Option<PyErr> {
         let start = start?;
         let ends = [("source", source), ("target", target)];
-        let (role, node) = ends
-            .into_iter()
-            .find(|&(_, node)| outside(start, end, self.declared(node, overlay)))?;
+        let (role, node) = ends.into_iter().find(|&(_, node)| {
+            outside(start, end, self.declared(node, overlay))
+                || in_gap(start, end, &self.gaps(node, floats))
+        })?;
         let lifetime = self.declared(node, overlay);
+        let gaps = self.gaps(node, floats);
         let message = (|| -> PyResult<String> {
+            let mut shown = Vec::new();
+            for (s, e) in spans(lifetime.0, lifetime.1, &gaps) {
+                shown.push(span_text(py, config, s, e)?);
+            }
             Ok(format!(
                 "edge {} ({}) is outside the lifetime of its {role}, node {node} ({}), and \
                  violations='raise' doesn't allow that",
                 id,
                 span_text(py, config, Some(start), end)?,
-                span_text(py, config, lifetime.0, lifetime.1)?
+                shown.join(", then ")
             ))
         })();
         Some(match message {
@@ -1986,7 +2113,7 @@ impl Graph {
             true => &config.with_kind(py, TimeKind::Float),
             false => &**config,
         };
-        match self.violation(py, shown, ends, start, end, &lifetimes) {
+        match self.violation(py, shown, ends, start, end, &lifetimes, floats) {
             Some(err) => Err(err),
             None => Ok(()),
         }
@@ -2057,7 +2184,8 @@ impl Graph {
                 },
             };
             let ends = (edge.id, edge.source, edge.target);
-            if let Some(err) = self.violation(py, shown, ends, start, end, &lifetimes) {
+            let found_here = self.violation(py, shown, ends, start, end, &lifetimes, floats);
+            if let Some(err) = found_here {
                 found.push((edge.id, err));
             }
         }
@@ -2210,10 +2338,15 @@ impl Graph {
                 continue;
             };
             let mut ends = 0;
-            if outside(start, end, self.declared(edge.source, &none)) {
+            let away = |id: u64| {
+                let gaps = self.nodes.get(&id).and_then(|n| n.time.as_ref());
+                outside(start, end, self.declared(id, &none))
+                    || gaps.is_some_and(|t| in_gap(start, end, &t.gaps))
+            };
+            if away(edge.source) {
                 ends |= 1;
             }
-            if outside(start, end, self.declared(edge.target, &none)) {
+            if away(edge.target) {
                 ends |= 2;
             }
             if ends != 0 {
@@ -2728,7 +2861,11 @@ impl Graph {
                         // A start that's unknown, with no edge to infer it from, means the
                         // node never exists (unlike one from the beginning)
                         let never = start.is_none() && !config.from_beginning;
-                        if !never && bounds.meets(start, end) {
+                        let gaps = self.nodes[&id].time.as_ref().map_or(&[][..], |t| &t.gaps);
+                        let meets = spans(start, end, gaps)
+                            .into_iter()
+                            .any(|(s, e)| bounds.meets(s, e));
+                        if !never && meets {
                             keep.insert(id);
                         }
                     }
@@ -2756,6 +2893,32 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaps_split_lifetimes() {
+        let gaps = [(10, 20), (30, 40)];
+        // Events in a gap, and at its edges
+        assert!(in_gap(10, Some(10), &gaps));
+        assert!(in_gap(19, Some(19), &gaps));
+        assert!(!in_gap(20, Some(20), &gaps));
+        assert!(!in_gap(9, Some(9), &gaps));
+        // Spans that meet a gap, end up to its start, or start from its end
+        assert!(in_gap(5, Some(11), &gaps));
+        assert!(in_gap(25, None, &gaps));
+        assert!(!in_gap(5, Some(10), &gaps));
+        assert!(!in_gap(20, Some(30), &gaps));
+        assert!(!in_gap(40, None, &[(10, 20), (30, 40)]));
+        assert_eq!(
+            spans(Some(0), None, &gaps),
+            vec![(Some(0), Some(10)), (Some(20), Some(30)), (Some(40), None)]
+        );
+        assert_eq!(spans(None, Some(5), &[]), vec![(None, Some(5))]);
+        // A gap stays while it's inside the lifetime
+        assert_eq!(clip_gaps(&gaps, Some(0), None), gaps.to_vec());
+        assert_eq!(clip_gaps(&gaps, Some(15), Some(50)), vec![(30, 40)]);
+        assert_eq!(clip_gaps(&gaps, None, Some(40)), vec![(10, 20)]);
+        assert_eq!(clip_gaps(&gaps, Some(10), Some(41)), vec![(30, 40)]);
+    }
 
     #[test]
     fn float_keys_sort_as_floats() {
