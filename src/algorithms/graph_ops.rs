@@ -5,6 +5,9 @@
 //! - intersection: edges present in both graphs
 //! - difference: edges in G1 but not in G2
 //! - symmetric_difference: edges in either graph but not both
+//!
+//! All of them match an edge of one graph with the same edge of the other: the same endpoint
+//! pair, and the same edge key, or else the same time, pairing parallel edges one for one.
 //! - compose: like union but also handles node label/attribute merging
 
 use std::sync::Arc;
@@ -136,6 +139,45 @@ fn sorted_ids(ids: FxHashSet<u64>) -> Vec<u64> {
     let mut v: Vec<u64> = ids.into_iter().collect();
     v.sort_unstable();
     v
+}
+
+/// Pair G1's edges with the same edges of G2, as `merge_graphs` does: the same (normalized)
+/// endpoint pair, and the same edge key, or else the same time, one for one in edge order, so an
+/// edge G1 has twice and G2 once pairs once. Gives the G2 edge each G1 edge pairs with, and for
+/// each G2 edge whether it paired.
+fn pair_edges<'a>(
+    py: Python<'_>,
+    g1: &Graph,
+    g2: &'a Graph,
+) -> PyResult<(Vec<Option<&'a Edge>>, FxHashSet<u64>)> {
+    let directed = g1.is_directed();
+    // G2's edges for each pair and sameness, and how many of them have paired
+    let mut g2_edges: FxHashMap<((u64, u64), Sameness), (Vec<&Edge>, usize)> = FxHashMap::default();
+    for edge in g2.get_edges_internal() {
+        let key = (
+            edge_key(edge.source, edge.target, directed),
+            g2.sameness(py, edge, false)?,
+        );
+        g2_edges.entry(key).or_default().0.push(edge);
+    }
+    let mut pairs = Vec::new();
+    let mut paired = FxHashSet::default();
+    for edge in g1.get_edges_internal() {
+        let key = (
+            edge_key(edge.source, edge.target, directed),
+            g1.sameness(py, edge, false)?,
+        );
+        let other = g2_edges.get_mut(&key).and_then(|same| {
+            let found = same.0.get(same.1).copied();
+            same.1 += 1;
+            found
+        });
+        if let Some(other) = other {
+            paired.insert(other.id);
+        }
+        pairs.push(other);
+    }
+    Ok((pairs, paired))
 }
 
 /// Shared body of `union` (calling graph wins) and `compose` (other graph wins).
@@ -321,19 +363,12 @@ pub fn graph_intersection(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Gr
 
     let mut result = Graph::new_rust(directed, weighted);
 
-    // G2's edges by key, for lookup and for their attributes
-    let mut g2_edges: FxHashMap<(u64, u64), &Edge> = FxHashMap::default();
-    for edge in g2.get_edges_internal() {
-        g2_edges
-            .entry(edge_key(edge.source, edge.target, directed))
-            .or_insert(edge);
-    }
-
-    // Find edges present in both graphs (G1's values win; G2 fills in the rest)
+    // Edges present in both graphs (G1's values win; G2 fills in the rest)
+    let (pairs, _) = pair_edges(py, g1, g2)?;
     let mut nodes_to_add: FxHashSet<u64> = FxHashSet::default();
     let mut edges_to_add: Vec<Edge> = Vec::new();
-    for edge in g1.get_edges_internal() {
-        if let Some(other) = g2_edges.get(&edge_key(edge.source, edge.target, directed)) {
+    for (edge, other) in g1.get_edges_internal().iter().zip(pairs) {
+        if let Some(other) = other {
             nodes_to_add.insert(edge.source);
             nodes_to_add.insert(edge.target);
             let attributes = merge_attrs(py, &other.attributes, &edge.attributes)?;
@@ -390,18 +425,12 @@ pub fn graph_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyResult<Grap
 
     let mut result = Graph::new_rust(directed, weighted);
 
-    // Build set of edges in G2 for fast lookup
-    let mut g2_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
-    for edge in g2.get_edges_internal() {
-        let key = edge_key(edge.source, edge.target, directed);
-        g2_edges.insert(key);
-    }
-
-    // Find edges in G1 that are NOT in G2 (they keep all of G1's values)
+    // Edges of G1 that pair with none of G2's (they keep all of G1's values)
+    let (pairs, _) = pair_edges(py, g1, g2)?;
     let mut nodes_to_add: FxHashSet<u64> = FxHashSet::default();
     let mut edges_to_add: Vec<Edge> = Vec::new();
-    for edge in g1.get_edges_internal() {
-        if !g2_edges.contains(&edge_key(edge.source, edge.target, directed)) {
+    for (edge, other) in g1.get_edges_internal().iter().zip(pairs) {
+        if other.is_none() {
             nodes_to_add.insert(edge.source);
             nodes_to_add.insert(edge.target);
             edges_to_add.push(Edge {
@@ -456,29 +485,28 @@ pub fn graph_symmetric_difference(py: Python<'_>, g1: &Graph, g2: &Graph) -> PyR
 
     let mut result = Graph::new_rust(directed, weighted);
 
-    // Build sets of edges for both graphs
-    let mut g1_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
-    let mut g2_edges: FxHashSet<(u64, u64)> = FxHashSet::default();
-
-    for edge in g1.get_edges_internal() {
-        let key = edge_key(edge.source, edge.target, directed);
-        g1_edges.insert(key);
-    }
-
-    for edge in g2.get_edges_internal() {
-        let key = edge_key(edge.source, edge.target, directed);
-        g2_edges.insert(key);
-    }
-
-    // Edges in exactly one graph keep that graph's values
+    // Edges that pair with none of the other graph's keep their own graph's values
+    let (pairs, paired) = pair_edges(py, g1, g2)?;
+    let unpaired_g1: FxHashSet<u64> = g1
+        .get_edges_internal()
+        .iter()
+        .zip(pairs)
+        .filter(|(_, other)| other.is_none())
+        .map(|(edge, _)| edge.id)
+        .collect();
     let mut nodes_to_add: FxHashSet<u64> = FxHashSet::default();
     let mut edges_to_add: Vec<Edge> = Vec::new();
     // G1's edges keep their IDs; G2's get fresh IDs above every G1 ID (so an ID never names
     // a different edge than it does in G1)
     let mut fresh_id = g1.next_edge_id_internal();
-    for (from_g1, g, other) in [(true, g1, &g2_edges), (false, g2, &g1_edges)] {
+    for (from_g1, g) in [(true, g1), (false, g2)] {
         for edge in g.get_edges_internal() {
-            if !other.contains(&edge_key(edge.source, edge.target, directed)) {
+            let kept = if from_g1 {
+                unpaired_g1.contains(&edge.id)
+            } else {
+                !paired.contains(&edge.id)
+            };
+            if kept {
                 nodes_to_add.insert(edge.source);
                 nodes_to_add.insert(edge.target);
                 let id = if from_g1 {
