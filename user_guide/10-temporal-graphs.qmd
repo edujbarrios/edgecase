@@ -23,8 +23,9 @@ attributes hold them, which makes the graph a *temporal graph*, and the methods 
 [`Graph.time`](../reference/temporal.TimeAccessor.qmd) then read them: views of the graph over a
 window of time, metrics over a sequence of windows, and *journeys*, paths whose edges are crossed in
 time order. Everything else about the graph stays as it was, so every other method still works on
-it, and on each view. This page builds temporal graphs from four small examples, each constructed
-for this page: a log of messages, a record of jobs, a train timetable, and a set of citations.
+it, and on each view. This page builds temporal graphs from small examples, each constructed for
+this page, among them a log of messages, a record of jobs, a train timetable, a set of citations,
+and a team's monthly reporting lines.
 
 ## A message log
 
@@ -418,6 +419,11 @@ windows of five years count the papers as they're published:
 library.time.windows(every=5, cumulative=True).metrics("count_nodes", "count_edges")
 ```
 
+When the nodes come in a table of their own, `from_events()` takes it as `nodes=`, with
+`node_key=` naming its column of the labels that the edges' endpoints use, and `node_time=` and
+`node_end=` naming its lifetime columns. Every endpoint then has to be in the table, unless
+`auto_create_nodes=True` adds those that aren't.
+
 ## Ordinal time
 
 Some times have an order but no lengths: the stages of an organism's development, the rounds of
@@ -506,6 +512,171 @@ The new edges' times are checked as they're added, as are later writes to the ti
 through [`set_edge_attrs()`](../reference/Graph.set_edge_attrs.qmd) and the like: a value that
 isn't a time of the graph's kind raises, leaving the graph as it was.
 
+## Tables of current state
+
+Much data isn't kept as a log at all, but as a table of how things stand now: who reports to whom,
+which accounts follow which, which services call which. Each export replaces the last, and the
+history is lost unless it's kept. [`sync()`](../reference/temporal.TimeAccessor.qmd#sync) keeps it.
+Given the table as it stands at a time, it starts an edge for each new row, ends the edges whose
+rows are gone, and, when a row's values have changed, ends the edge and starts a new version of
+it. The edges are spans, from `valid_from` to `valid_to`, with the current ones open.
+
+Here are a team's reporting lines, exported at the start of each month. A person has one manager
+at a time, so `key="report"` matches rows to edges by the person alone, and a move to another
+manager is a new version of the same line:
+
+```{python}
+def lines(*rows):
+    return pl.DataFrame(rows, schema=["report", "manager", "title"], orient="row")
+
+
+columns = dict(source="report", target="manager", key="report")
+january = lines(
+    ("Ana", "Raj", "Analyst"), ("Ben", "Raj", "Analyst"), ("Cy", "Raj", "Engineer"),
+    ("Raj", "Sue", "Lead"),
+)
+org = ec.Graph(directed=True)
+org.time.sync(january, dt.date(2024, 1, 1), **columns)
+```
+
+The first sync sets the graph's time. Each one returns a summary of what it changed, whose lists of
+edge IDs (`started`, `ended`, `changed`, and so on) say which edges to look at. In February, Ben is
+promoted, Cy leaves, and Dee joins, and in March, Ana moves to report to Sue:
+
+```{python}
+february = lines(
+    ("Ana", "Raj", "Analyst"), ("Ben", "Raj", "Senior analyst"), ("Dee", "Raj", "Engineer"),
+    ("Raj", "Sue", "Lead"),
+)
+march = lines(
+    ("Ana", "Sue", "Analyst"), ("Ben", "Raj", "Senior analyst"), ("Dee", "Raj", "Engineer"),
+    ("Raj", "Sue", "Lead"),
+)
+org.time.sync(february, dt.date(2024, 2, 1), **columns)
+org.time.sync(march, dt.date(2024, 3, 1), **columns)
+org.get_edge_df(labels=True)
+```
+
+Every view, metric, and journey now works over the history, and `at()` gives back the team as it
+was on any day:
+
+```{python}
+org.time.at("2024-02-15").get_edge_df(labels=True)
+```
+
+By default every column but the key's is *tracked*: a change to it makes a new version. With
+`track=`, only the columns named do, and changes to the rest are made in place, for values (a
+phone number, a desk) whose history doesn't matter.
+
+### Guarding the history
+
+An export that's cut short looks just like a team that has mostly left, and a sync would end all
+the missing edges. So by default a sync that would end more than half of the current edges raises
+instead, and leaves the graph as it was:
+
+```{python}
+try:
+    org.time.sync(lines(("Raj", "Sue", "Lead")), dt.date(2024, 4, 1), **columns)
+except ValueError as error:
+    print(error)
+```
+
+`max_ended=` sets the fraction, and `max_ended=None` allows any. With `dry_run=True`, a sync gives
+its summary without changing the graph, and
+[`revert_last()`](../reference/temporal.TimeAccessor.qmd#revert_last) undoes the last sync exactly,
+as long as the graph hasn't changed since. Rows with the same key raise, as do rows that would
+rewrite the past: a sync can't change an edge that started after its time. The time summary counts
+the syncs and their cadence, and [`sync_times()`](../reference/temporal.TimeAccessor.qmd#sync_times)
+lists them, so the time of the next sync is easy to check:
+
+```{python}
+org.time
+```
+
+### Nodes that come and go
+
+With `nodes=`, a sync also takes a table of the nodes as they stand, and gives the nodes
+lifetimes. A node that's left the table ends, and one that comes back has a second span, with
+a gap between. Here Cy leaves in February and returns in March, reporting to Ben:
+
+```{python}
+team = ec.Graph(directed=True)
+months = {
+    dt.date(2024, 1, 1): (
+        ["Ana", "Ben", "Cy", "Raj"], [("Ana", "Raj"), ("Ben", "Raj"), ("Cy", "Raj")]
+    ),
+    dt.date(2024, 2, 1): (["Ana", "Ben", "Raj"], [("Ana", "Raj"), ("Ben", "Raj")]),
+    dt.date(2024, 3, 1): (
+        ["Ana", "Ben", "Cy", "Raj"], [("Ana", "Raj"), ("Ben", "Raj"), ("Cy", "Ben")]
+    ),
+}
+for month, (people, pairs) in months.items():
+    team.time.sync(
+        pl.DataFrame(pairs, schema=["report", "manager"], orient="row"), month,
+        source="report", target="manager", nodes=pl.DataFrame({"label": people}),
+        max_ended=None,
+    )
+team.time.node_lifetimes()
+```
+
+[`node_lifetimes()`](../reference/temporal.TimeAccessor.qmd#node_lifetimes) gives a row for each
+span of each node's lifetime. Every row's endpoints have to be in the nodes table, so a mistake in
+either table raises rather than making up a node. To keep only the nodes in step,
+[`sync_nodes()`](../reference/temporal.TimeAccessor.qmd#sync_nodes) takes the nodes table alone,
+and its `end_edges=True` ends the edges of the nodes it ends, so that none is left outside a
+lifetime. [`end_edges()`](../reference/temporal.TimeAccessor.qmd#end_edges) and
+[`end_nodes()`](../reference/temporal.TimeAccessor.qmd#end_nodes) end particular edges and nodes
+at a time, for a departure that's known before the next export.
+
+### Change feeds and archives
+
+Some systems give the changes rather than the state: a feed of inserts, updates, and deletes, each
+with its time, as change data capture does.
+[`apply_changes()`](../reference/temporal.TimeAccessor.qmd#apply_changes) applies one, in order of
+time, with the same keys, versions, and checks as a sync. An insert of a key that has a current
+edge raises, as does an update or delete of one that hasn't:
+
+```{python}
+feed = pl.DataFrame(
+    [
+        (dt.date(2024, 5, 1), "insert", "Ana", "Ben", False),
+        (dt.date(2024, 5, 1), "insert", "Ben", "Cy", False),
+        (dt.date(2024, 5, 3), "update", "Ana", "Ben", True),
+        (dt.date(2024, 5, 4), "delete", "Ben", "Cy", False),
+        (dt.date(2024, 5, 6), "insert", "Cy", "Ana", False),
+    ],
+    schema=["at", "op", "source", "target", "muted"],
+    orient="row",
+)
+follows = ec.Graph(directed=True)
+follows.time.apply_changes(feed)
+follows.get_edge_df(labels=True)
+```
+
+`ops=` maps a feed's own names for the operations (such as `"c"`, `"u"`, and `"d"`) to these, and
+[`apply_node_changes()`](../reference/temporal.TimeAccessor.qmd#apply_node_changes) applies a feed
+of changes to the nodes.
+
+Snapshots kept over time, stacked into one table with a column for the time of each, build a graph
+in one go with [`Graph.from_snapshots()`](../reference/Graph.from_snapshots.qmd), which syncs to
+each in turn, and [`Graph.from_sequence()`](../reference/Graph.from_sequence.qmd) does the same
+for a list of tables. The exports above give the same history as the syncs did:
+
+```{python}
+exports = pl.concat(
+    [
+        table.with_columns(month=pl.lit(month))
+        for month, table in [
+            (dt.date(2024, 1, 1), january),
+            (dt.date(2024, 2, 1), february),
+            (dt.date(2024, 3, 1), march),
+        ]
+    ]
+)
+rebuilt = ec.Graph.from_snapshots(exports, at="month", **columns)
+rebuilt.get_edge_df(labels=True).equals(org.get_edge_df(labels=True))
+```
+
 ## Time and the rest of EdgeCase
 
 The time configuration stays with the graph through the methods that build new graphs from its
@@ -545,3 +716,8 @@ chat.match(
 | Stages in an order | `order=[...]` |
 | Large or split logs | `from_events()` with a path or glob and `between=` |
 | Load batches without doubling edges | `key=` and `add_edges_from_df(on_duplicate="skip")` |
+| Keep the history of a table of current state | `g.time.sync(table, at, key=, track=)` |
+| Nodes that come and go, and their spans | `sync(nodes=)`, `sync_nodes()`, `node_lifetimes()` |
+| Guard against truncated tables, and undo | `max_ended=`, `dry_run=True`, `g.time.revert_last()` |
+| Apply a feed of inserts, updates, and deletes | `apply_changes(feed)`, `apply_node_changes()` |
+| Build a history from archived snapshots | `from_snapshots(data, at=)`, `from_sequence()` |
