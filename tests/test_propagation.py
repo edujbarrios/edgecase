@@ -350,3 +350,27 @@ def test_label_propagation_accepts_labels(path_graph):
 def test_unknown_seed_label_raises(path_graph):
     with pytest.raises(ec.NodeNotFoundError):
         path_graph.random_walk_with_restart({"nobody": 1.0})
+
+
+@pytest.mark.parametrize(
+    "method, arg",
+    [
+        ("personalized_pagerank", "personalization"),
+        ("random_walk_with_restart", "seeds"),
+        ("heat_diffusion", "seeds"),
+    ],
+)
+def test_seeds_as_a_node_or_a_list(path_graph, method, arg):
+    def scores(seeds):
+        return getattr(path_graph, method)(seeds, return_dict=True)
+
+    a = path_graph.get_id_from_label("A")
+    assert scores(["A", "D"]) == scores({"A": 1.0, "D": 1.0})
+    assert scores(("A", "D", "A")) == scores({"A": 1.0, "D": 1.0})
+    assert scores("A") == scores([a]) == scores(a) == scores({"A": 1.0})
+    with pytest.raises(ValueError, match=f"{arg}= must contain at least one node"):
+        scores([])
+    with pytest.raises(TypeError, match=f"{arg}= must be a node, a list of nodes or a dict"):
+        scores({"A", "D"})
+    with pytest.raises(ec.NodeNotFoundError):
+        scores(["A", "nobody"])
