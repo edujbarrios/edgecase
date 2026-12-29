@@ -8,7 +8,9 @@
 //! arriving at a node at `a` and leaving it at `d`, the wait `d - a` is at least `min_wait` and
 //! at most `max_wait`, and with `strict`, `d` is after `a`. Keys are discrete (microseconds,
 //! days, numbers, consecutive floats or stages), so a presence span `[s, e)` can be crossed at
-//! any key from `s` to `e - 1`.
+//! any key from `s` to `e - 1`. With `untimed="always"`, an untimed edge is a presence span
+//! over all time, and a journey that crosses one with no start given arrives at no particular
+//! time (`NEG`, shown as `None`).
 //!
 //! Without `max_wait`, arriving earlier never hurts, so a node's earliest arrival (or latest
 //! departure) is final when a Dijkstra-like search first reaches it, and the edges it's reached
@@ -46,8 +48,12 @@ pub(crate) type JourneyRows = (Vec<u64>, Vec<PyObject>, Vec<u32>, Vec<u64>);
 pub(crate) type JourneyHops = (Vec<u64>, Vec<u64>, Vec<u64>, Vec<PyObject>, Vec<PyObject>);
 
 const PRESENCE_FLOATS: &str = "max_wait= and objective='fastest' aren't available yet for \
-                               journeys over presence spans with float times and strict=True or a \
-                               min_wait=";
+                               journeys over presence spans (or untimed edges, under \
+                               untimed='always') with float times and strict=True or a min_wait=";
+
+const TRANSIT_UNTIMED: &str = "max_wait= and objective='fastest' aren't available yet for \
+                               journeys over transit spans and untimed edges (set_time()'s \
+                               untimed='always')";
 
 // --- Waits ------------------------------------------------------------------------------------
 
@@ -161,6 +167,9 @@ impl Gap {
 
     /// The latest departure after arriving at `a`
     fn upper(self, a: i128) -> i128 {
+        if !self.has_max() {
+            return INF;
+        }
         if a == INF || a == NEG {
             return a;
         }
@@ -199,6 +208,9 @@ impl Gap {
 
     /// The earliest arrival that can still depart at `d` (`upper()` is at least `d`)
     fn back_upper(self, d: i128) -> i128 {
+        if !self.has_max() {
+            return NEG;
+        }
         if d == INF || d == NEG {
             return d;
         }
@@ -311,22 +323,31 @@ impl Net {
         let mut hops = Vec::with_capacity(graph.edges.len());
         let mut presence = false;
         for edge in &graph.edges {
-            let Some(time) = &edge.time else { continue };
-            let Some(start) = time.start else { continue };
-            let start = start as i128;
-            let (hi, arr) = if time.is_event() {
-                (start, Some(start))
-            } else if config.transit {
-                // A transit span has an end, and arrives at the end given
-                let Some(end) = time.end else { continue };
-                (start, Some(end as i128 - unit))
-            } else {
-                presence = true;
-                (time.end.map_or(INF, |end| end as i128 - 1), None)
+            let timed = edge.time.as_ref().filter(|t| t.start.is_some());
+            let (lo, hi, arr) = match timed {
+                Some(time) => {
+                    let start = time.start.expect("a timed edge's start") as i128;
+                    if time.is_event() {
+                        (start, start, Some(start))
+                    } else if config.transit {
+                        // A transit span has an end, and arrives at the end given
+                        let Some(end) = time.end else { continue };
+                        (start, start, Some(end as i128 - unit))
+                    } else {
+                        presence = true;
+                        (start, time.end.map_or(INF, |end| end as i128 - 1), None)
+                    }
+                }
+                // With `untimed="always"`, an untimed edge is present at every time
+                None if config.untimed_always => {
+                    presence = true;
+                    (NEG, INF, None)
+                }
+                None => continue,
             };
             let (tail, head) = (index(edge.source), index(edge.target));
             let hop = Hop {
-                lo: start,
+                lo,
                 hi,
                 arr,
                 eid: edge.id,
@@ -555,7 +576,7 @@ fn forward(net: &Net, limits: Limits, root: u32, stop: Option<u32>) -> Found {
                 best[v] = key;
             }
             heap.push(Entry {
-                key: (-arr, Reverse(hops + 1), Reverse(hop.eid)),
+                key: (!arr, Reverse(hops + 1), Reverse(hop.eid)),
                 node: hop.head,
                 hop: h,
                 other: dep,
@@ -565,7 +586,7 @@ fn forward(net: &Net, limits: Limits, root: u32, stop: Option<u32>) -> Found {
     };
     relax(&mut heap, &mut best, &seen, &done, root, None, 0, NONE);
     while let Some(entry) = heap.pop() {
-        let arr = -entry.key.0;
+        let arr = !entry.key.0;
         let v = entry.node;
         if states {
             if !seen.insert((v, arr)) {
@@ -931,6 +952,10 @@ impl Graph {
             ));
         }
         let mut net = Net::new(self, &config, respect_nodes);
+        // The searches over presence spans take each crossing to arrive as it departs
+        if gap.has_max() && net.presence && config.transit {
+            return Err(PyNotImplementedError::new_err(TRANSIT_UNTIMED));
+        }
         if gap.has_max() {
             if !net.presence {
                 net.sort();
@@ -1032,6 +1057,9 @@ impl Graph {
                 }
                 "fewest_hops" => fewest_hops(&net, limits, s, t).unwrap_or_default(),
                 "fastest" if net.presence => {
+                    if config.transit {
+                        return Err(PyNotImplementedError::new_err(TRANSIT_UNTIMED));
+                    }
                     if !presence::takes(limits.gap) {
                         return Err(PyNotImplementedError::new_err(PRESENCE_FLOATS));
                     }
@@ -1073,6 +1101,8 @@ mod tests {
         assert_eq!((gap.back_lower(12), gap.back_upper(12)), (10, 7));
         let open = ints(0, None);
         assert_eq!((open.upper(3), open.back_upper(3)), (INF, NEG));
+        // An arrival at no particular time (over an untimed edge) can leave at any time
+        assert_eq!((open.upper(NEG), open.back_upper(INF)), (INF, NEG));
         assert_eq!((open.lower(INF), open.back_lower(INF)), (INF, INF));
     }
 
