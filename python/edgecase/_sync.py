@@ -404,6 +404,7 @@ class _Run:
                 _inclusive_setting(config["end_inclusive"]) if config and has_end else None
             ),
             open_end=config.get("open_end") if has_end else None,
+            untimed=config.get("untimed", "never"),
             warn_open=False,
             require_timed=False,
         )
@@ -442,6 +443,7 @@ def _restore_config(graph: "Graph", config: Optional[dict]) -> None:
             order=config["order"],
             end_inclusive=_inclusive_setting(config["end_inclusive"]) if has_end else None,
             open_end=config["open_end"] if has_end else None,
+            untimed=config["untimed"],
             warn_open=False,
             require_timed=False,
         )
