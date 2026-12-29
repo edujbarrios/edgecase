@@ -566,6 +566,31 @@ impl Graph {
         Ok(changes)
     }
 
+    /// The keys before and after of the edges at `positions` being given the attributes
+    /// `attrs` back, as undoing writes does, which needs no check
+    pub(crate) fn keys_for_restore(
+        &self,
+        py: Python<'_>,
+        positions: &[usize],
+        attrs: &[Option<Bound<'_, PyDict>>],
+    ) -> PyResult<Vec<KeyChange>> {
+        let Some(spec) = self
+            .edge_key
+            .as_deref()
+            .filter(|s| s.fields.iter().any(|f| matches!(f, Field::Attr(_))))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut changes = Vec::with_capacity(positions.len());
+        for (&position, attrs) in positions.iter().zip(attrs) {
+            let edge = &self.edges[position];
+            let old = self.edge_key_of(py, spec, edge)?;
+            let new = self.key_of(spec, (edge.source, edge.target), attrs.as_ref(), None)?;
+            changes.push((edge.id, old, new));
+        }
+        Ok(changes)
+    }
+
     /// Check that edges taking the keys of `changes` would leave no two edges with one key:
     /// no two of these, and none of these with the key of an edge not among them
     fn check_final_keys(
