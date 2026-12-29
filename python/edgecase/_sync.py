@@ -68,13 +68,21 @@ _NO_SYNC_TIME = object()
 
 
 class _SyncState:
-    """What a graph keeps of its syncs: their times, and the last change, to undo it."""
+    """What a graph keeps of its syncs: their times, the last change, to undo it, and the time
+    before which it was pruned, as `(key, value)`."""
 
-    __slots__ = ("times", "last")
+    __slots__ = ("times", "last", "pruned")
 
     def __init__(self):
         self.times: list = []
         self.last: Optional[_Run] = None
+        self.pruned: Optional[tuple] = None
+
+
+def pruned_before(graph: "Graph"):
+    """The time before which the graph was pruned (`None` if it wasn't), for the summary."""
+    state = getattr(graph, "_sync_state", None)
+    return None if state is None or state.pruned is None else state.pruned[1]
 
 
 def _state(graph: "Graph") -> _SyncState:
@@ -230,13 +238,17 @@ class _Run:
         self.config = self.rg._time_config()
         self.clock = _Clock(graph, self.config)
         self.changes = Changes(method)
-        # What's saved to undo the change
+        # What's saved to undo the change: what was taken out, with the method that puts it back
         self.kept: list = []
         self.edges: dict = {}  # edge ID: (attributes, weight, type record)
         self.nodes: dict = {}  # node ID: (attributes, gaps, type record)
         self.config_set = False
         self.gaps: list = []
         self.removed: list = []  # the ends of the edges taken out, as labels
+        self.removed_nodes: list = []  # the nodes taken out, as labels
+        self.kind: Optional[str] = None  # the kind of step, if not that of the changes
+        self.pruned: Optional[tuple] = None  # a prune's time, as `(key, value)`
+        self.pruned_was: Optional[tuple] = None
         # The attributes written
         self.start = self.end = self.node_time = self.node_end = None
         self.open_end = None if self.config is None else self.config["open_end"]
@@ -274,13 +286,19 @@ class _Run:
     def take(self, ids: list) -> None:
         if ids:
             self.removed.extend(self.g._edges_ends(ids))
-            self.kept.append(self.rg._take_edges(ids))
+            self.kept.append((self.rg._restore_edges, self.rg._take_edges(ids)))
+
+    def take_nodes(self, ids: list) -> None:
+        """Take out nodes, whose edges were taken out first."""
+        if ids:
+            self.removed_nodes.extend(self.g._node_labels(ids))
+            self.kept.append((self.rg._restore_nodes, self.rg._take_nodes(ids)))
 
     def undo(self) -> None:
         rg = self.rg
         rg._discard_additions(self.mark)
-        for kept in reversed(self.kept):
-            rg._restore_edges(kept)
+        for restore, kept in reversed(self.kept):
+            restore(kept)
         self.kept = []
         rg._restore_attrs(
             [(i, attrs, weight) for i, (attrs, weight, _) in self.edges.items()],
@@ -487,7 +505,7 @@ def _execute(
             method,
             code,
             run.mark,
-            KIND_BUILD_EDGES if added else KIND_MUTATE,
+            run.kind or (KIND_BUILD_EDGES if added else KIND_MUTATE),
             narration=f"{changes!r}.",
             edges_mutated=[i for i in mutated if i not in set(changes.deleted)],
             edges_removed=run.removed,
@@ -495,19 +513,25 @@ def _execute(
         nodes = changes.nodes_returned + changes.nodes_ended + changes.nodes_updated
         if nodes:
             run.step.delta.nodes_mutated = graph._node_labels(nodes)
+        if run.removed_nodes:
+            run.step.delta.nodes_removed = list(run.removed_nodes)
+    if run.pruned is not None:
+        run.pruned_was = state.pruned
+        if state.pruned is None or run.pruned[0] > state.pruned[0]:
+            state.pruned = run.pruned
     run.after = graph._graph._addition_mark()
     state.last = run
     return changes
 
 
 def revert_last(graph: "Graph") -> "Graph":
-    """Undo the last sync, change feed or ending (`g.time.revert_last()`)."""
+    """Undo the last sync, change feed, ending or prune (`g.time.revert_last()`)."""
     state = _state(graph)
     run = state.last
     if run is None:
         raise ValueError(
-            "there's nothing to revert: the graph hasn't been synced, given a change feed or had "
-            "edges or nodes ended since it was built or last reverted"
+            "there's nothing to revert: the graph hasn't been synced, given a change feed, had "
+            "edges or nodes ended or been pruned since it was built or last reverted"
         )
     steps = graph._steps
     if graph._graph._addition_mark() != run.after or (
@@ -523,9 +547,15 @@ def revert_last(graph: "Graph") -> "Graph":
         warnings.simplefilter("ignore")
         run.undo()
     del state.times[run.times_len :]
+    if run.pruned is not None:
+        state.pruned = run.pruned_was
     state.last = None
     if graph._recording_depth == 0:
         delta = StepDelta(nodes_removed=list(labels[:added]), edges_removed=removed)
+        if run.removed or run.removed_nodes:
+            # Put back, as additions
+            delta.nodes_added = list(run.removed_nodes)
+            delta.edges_added = list(run.removed)
         restored = run.changes.ended + [old for old, _ in run.changes.changed]
         restored = [i for i in restored if graph._graph.has_edge_id(i)] if restored else []
         if restored:
@@ -2064,6 +2094,80 @@ def end_nodes(graph: "Graph", nodes, at, end_edges: bool = False, dry_run: bool 
         _write_nodes(run, plan, first=False)
 
     return _execute(graph, "end_nodes", code, dry_run, body)
+
+
+def prune(graph: "Graph", before, drop_isolated: bool = False, dry_run: bool = False) -> Changes:
+    """Delete the graph's history before a time (`g.time.prune()`)."""
+    if not isinstance(drop_isolated, bool):
+        raise TypeError(f"drop_isolated= must be True or False, not {type(drop_isolated).__name__}")
+    code = _code("G.time.prune", repr(before), [("drop_isolated", drop_isolated, False)])
+
+    def body(run: _Run) -> None:
+        if run.config is None:
+            raise ValueError(NO_TIME)
+        rg = run.rg
+        config = run.config
+        start_value, key, _ = run.clock.at(before, "before")
+        run.changes.at = start_value
+        run.kind = KIND_REMOVE
+        run.pruned = (key, start_value)
+        node_ids, node_starts, node_ends, node_gaps = (
+            rg._node_time_keys() if config["node_time"] is not None else ([], [], [], [])
+        )
+        dead = [n for n, s, e in zip(node_ids, node_starts, node_ends) if _wholly_before(s, e, key)]
+        gone_nodes = set(dead)
+        edge_ids, sources, targets, starts, ends, _ = rg._edge_state([])
+        gone = []
+        had, left = set(), set()
+        for edge_id, s, t, start, end in zip(edge_ids, sources, targets, starts, ends):
+            had.update((s, t))
+            if _wholly_before(start, end, key) or s in gone_nodes or t in gone_nodes:
+                gone.append(edge_id)
+            else:
+                left.update((s, t))
+        if drop_isolated:
+            declared = {
+                n
+                for n, s, e in zip(node_ids, node_starts, node_ends)
+                if s is not None or e is not None
+            }
+            dead.extend(sorted(had - left - gone_nodes - declared))
+        # The spans of the nodes that left and came back that are wholly before the time
+        trims = {}
+        for n, gaps in zip(node_ids, node_gaps):
+            if n in gone_nodes or not gaps:
+                continue
+            k = sum(1 for gap_start, _ in gaps if gap_start <= key)
+            if k:
+                trims[n] = (k, gaps)
+        run.take(gone)
+        run.take_nodes(dead)
+        run.changes.deleted.extend(gone)
+        run.changes.nodes_deleted.extend(dead)
+        if trims:
+            # Each starts again when it came back after the last of them
+            times = run.clock.times
+            spans: dict = {}
+            for n, s in zip(*rg._node_spans()[:2]):
+                if n in trims:
+                    spans.setdefault(n, []).append(s)
+            plan = _NodePlan()
+            for n, (k, gaps) in trims.items():
+                start = spans[n][k - len(gaps) - 1]
+                value = times.order[start] if times.kind == "ordinal" else times._decode([start])[0]
+                plan.edits[n] = {config["node_time"]: value}
+                plan.gaps[n] = gaps[k:]
+                plan.updated.append(n)
+            plan.record = _record_number({config["node_time"]: _value_dtype(value)})
+            _write_nodes(run, plan, first=True)
+
+    return _execute(graph, "prune", code, dry_run, body)
+
+
+def _wholly_before(start, end, key) -> bool:
+    """Whether a span or event, with keys `start` and `end`, is over before the time `key`: a
+    span ends at or before it, and an event is before it."""
+    return end is not None and (end < key or end == key != start)
 
 
 def _edge_ids(edges) -> list[int]:
