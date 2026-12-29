@@ -283,3 +283,17 @@ class TestBetween:
     def test_wrong_length_raises(self):
         with pytest.raises(ValueError, match=r"between= must be a \(start, end\) pair"):
             build(between=(1, 2, 3))
+
+    @pytest.mark.parametrize("lazy", [False, True])
+    def test_untimed_always_keeps_the_events_with_no_time(self, lazy):
+        data = calls().with_columns(
+            at=pl.when(pl.col("caller") == "ben").then(None).otherwise(pl.col("at"))
+        )
+        data = data.lazy() if lazy else data
+        between = (dt.datetime(2024, 3, 2), None)
+        g = build(data, between=between, untimed="always")
+        assert g._graph._time_config()["untimed"] == "always"
+        assert ends(g) == [("ben", "cy"), ("ana", "cy"), ("cy", "ana")]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            assert ends(build(data, between=between)) == [("ana", "cy"), ("cy", "ana")]
