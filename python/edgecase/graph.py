@@ -6907,6 +6907,22 @@ class Graph:
             for node, value in seeds.items()
         }
 
+    def _seed_values(self, seeds: Any, arg: str = "seeds") -> dict:
+        """Seeds given as a node, a list of nodes (each with value 1) or a dict of nodes to
+        values, as a dict keyed by node ID."""
+        if isinstance(seeds, (str, int)) and not isinstance(seeds, bool):
+            seeds = [seeds]
+        elif not isinstance(seeds, (Mapping, list, tuple)):
+            raise TypeError(
+                f"{arg}= must be a node, a list of nodes or a dict of nodes to values; got "
+                f"{type(seeds).__name__}"
+            )
+        if not seeds:
+            raise ValueError(f"{arg}= must contain at least one node")
+        if not isinstance(seeds, Mapping):
+            seeds = dict.fromkeys(seeds, 1.0)
+        return self._seed_ids(seeds)
+
     def _resolve_node_id(
         self, node: Union[int, str], auto_create: bool = False, arg: Optional[str] = None
     ) -> int:
@@ -60952,11 +60968,13 @@ class Graph:
         Returns a new graph containing only edges that exist in both graphs. Nodes are included only
         if they are endpoints of common edges.
 
-        Edges are matched by their endpoint node IDs: an edge counts as shared when both graphs
-        connect the same pair of IDs (in the same direction, for directed graphs). Weights and
-        attributes play no part in the matching, so an edge with weight `1.0` in one graph and
-        `3.0` in the other is still shared. Intersection answers "which connections are present
-        everywhere?", which is useful for:
+        Two edges count as the same edge when they join the same pair of node IDs (in the same
+        direction, for directed graphs) and, on graphs with an edge key, have the same key, or on
+        graphs with time and no key, the same time, so only the events at the same times are
+        shared. Parallel edges pair up one for one, as in `union()`: an edge this graph has twice
+        and the other graph once is shared once. Weights and other attributes play no part in the
+        matching, so an edge with weight `1.0` in one graph and `3.0` in the other is still shared.
+        Intersection answers "which connections are present everywhere?", which is useful for:
 
         - finding the stable core of a network observed at several points in time
         - keeping only interactions confirmed by two independent data sources or experiments
@@ -60970,9 +60988,9 @@ class Graph:
         ----------
         other
             The graph to intersect with. It must have the same directedness as this graph. Only
-            its edge set (by endpoint IDs) decides which edges survive; for surviving edges and
-            nodes, its labels, attributes, and weights are used only where this graph has no
-            value of its own.
+            its edges (by endpoint IDs, and edge key or time) decide which edges survive; for
+            surviving edges and nodes, its labels, attributes, and weights are used only where
+            this graph has no value of its own.
 
         Returns
         -------
@@ -61073,10 +61091,12 @@ class Graph:
         Returns a new graph containing edges that are in this graph but not in the other graph.
         Nodes are included if they are endpoints of remaining edges.
 
-        Edges are matched by their endpoint node IDs: an edge of this graph is removed when
-        `other` connects the same pair of IDs (in the same direction, for directed graphs),
-        regardless of weights or attributes. Difference answers "what does this graph have that
-        the other one does not?", which is useful for:
+        Edges are matched as in `intersection()`: an edge of this graph is removed when `other`
+        has the same edge, joining the same pair of IDs (in the same direction, for directed
+        graphs) with the same edge key, or on graphs with time and no key, at the same time,
+        regardless of weights or other attributes. Parallel edges pair up one for one, so an edge
+        this graph has twice and `other` once is left once. Difference answers "what does this
+        graph have that the other one does not?", which is useful for:
 
         - finding connections that appeared (or disappeared) between two snapshots
         - removing a known set of edges, such as a background or reference network, to see what
@@ -61093,8 +61113,8 @@ class Graph:
         ----------
         other
             The graph to subtract. It must have the same directedness as this graph. Only its
-            edges (as pairs of node IDs) matter; its nodes, labels, attributes, and weights are
-            ignored.
+            edges (by endpoint IDs, and edge key or time) matter; its nodes, labels, attributes,
+            and weights are ignored.
 
         Returns
         -------
@@ -61215,9 +61235,11 @@ class Graph:
         Returns a new graph containing edges that are in exactly one of the two graphs. Equivalent
         to `(G1 - G2) ∪ (G2 - G1)`.
 
-        Edges are matched by their endpoint node IDs (in the same direction, for directed
-        graphs), regardless of weights or attributes. The result is everything that differs
-        between the two graphs, with the shared part removed, which makes it useful for:
+        Edges are matched as in `intersection()`: by their endpoint node IDs (in the same
+        direction, for directed graphs) and their edge key, or on graphs with time and no key,
+        their time, pairing parallel edges one for one, regardless of weights or other
+        attributes. The result is everything that differs between the two graphs, with the shared
+        part removed, which makes it useful for:
 
         - surveying all changes between two snapshots of a network in a single graph
         - measuring how far apart two networks are (e.g., the number of edges in the result is
@@ -62761,8 +62783,9 @@ class Graph:
 
         ![Intersection of many graphs](../assets/graphs/intersection-all.light.svg){.lightbox fig-alt="Three snapshots of contacts among nodes 1 to 4: the first has edges 1–2 and 2–3, the second 1–2 and 3–4 (3–4 in teal, the only edge in just one snapshot), the third 1–2 and 2–3 again. intersection_all keeps only edges present in every snapshot: just 1–2, so the result has 1 edge and 2 nodes; 2–3 and 3–4 are dashed, and nodes 3 and 4, left with no edges, are dropped." width="100%"}
 
-        Applies `intersection()` from left to right: an edge survives when every graph joins the
-        same pair of node IDs, and only the endpoints of surviving edges remain. Use it to find
+        Applies `intersection()` from left to right: an edge survives when every graph has the
+        same edge (the same pair of node IDs, and the same edge key or time), and only the
+        endpoints of surviving edges remain. Use it to find
         the stable core of a network across snapshots, replicates or conditions.
 
         Parameters
@@ -67407,7 +67430,7 @@ class Graph:
 
     def personalized_pagerank(
         self,
-        personalization: dict[Union[int, str], float],
+        personalization: Union[int, str, Sequence[Union[int, str]], dict[Union[int, str], float]],
         damping: float = 0.85,
         max_iter: int = 100,
         tol: float = 1e-6,
@@ -67444,11 +67467,12 @@ class Graph:
         Parameters
         ----------
         personalization
-            Dictionary mapping seed nodes, as integer IDs or string labels, to restart
-            probabilities. Values are normalized internally, so they don't need to sum to 1.
-            Nodes not in the dictionary have zero restart probability. Use a single entry for one
-            seed, or several entries with larger values for seeds you trust more. Integer IDs
-            that are not in the graph are ignored, and an unknown label raises an error.
+            The seed nodes, as integer IDs or string labels: a dictionary mapping them to restart
+            probabilities, or a single node or a list of nodes, each with the value `1`. Values
+            are normalized internally, so they don't need to sum to 1. Other nodes have zero
+            restart probability. Use a single node for one seed, or a dictionary with larger
+            values for seeds you trust more. Integer IDs that are not in the graph are ignored,
+            and an unknown label raises an error.
         damping
             Probability of following an edge (vs. teleporting back to a seed). Higher values
             let the walk spread further from the seeds. Typical range: `0.5`-`0.95`. The default
@@ -67565,7 +67589,7 @@ class Graph:
         """
         result_ids = rust.personalized_pagerank(
             self._graph,
-            self._seed_ids(personalization),
+            self._seed_values(personalization, "personalization"),
             damping=damping,
             max_iter=max_iter,
             tol=tol,
@@ -67590,7 +67614,7 @@ class Graph:
 
     def random_walk_with_restart(
         self,
-        seeds: dict[Union[int, str], float],
+        seeds: Union[int, str, Sequence[Union[int, str]], dict[Union[int, str], float]],
         restart_prob: float = 0.15,
         max_iter: int = 100,
         tol: float = 1e-6,
@@ -67626,10 +67650,11 @@ class Graph:
         Parameters
         ----------
         seeds
-            Dictionary mapping seed nodes, as integer IDs or string labels, to initial scores
-            (e.g., `-log10(p_value)` from GWAS). Values are normalized internally, so only their
-            relative sizes matter. Nodes not in the dictionary are never restart targets. Integer
-            IDs that are not in the graph are ignored, and an unknown label raises an error.
+            The seed nodes, as integer IDs or string labels: a dictionary mapping them to initial
+            scores (e.g., `-log10(p_value)` from GWAS), or a single node or a list of nodes, each
+            with the score `1`. Values are normalized internally, so only their relative sizes
+            matter. Other nodes are never restart targets. Integer IDs that are not in the graph
+            are ignored, and an unknown label raises an error.
         restart_prob
             Probability of teleporting back to a seed node at each step. Higher values keep
             the walk closer to the seeds. Typical range: `0.1`-`0.3`. The default is `0.15`,
@@ -67755,7 +67780,7 @@ class Graph:
         """
         result_ids = rust.random_walk_with_restart(
             self._graph,
-            self._seed_ids(seeds),
+            self._seed_values(seeds),
             restart_prob=restart_prob,
             max_iter=max_iter,
             tol=tol,
@@ -67778,7 +67803,7 @@ class Graph:
 
     def heat_diffusion(
         self,
-        seeds: dict[Union[int, str], float],
+        seeds: Union[int, str, Sequence[Union[int, str]], dict[Union[int, str], float]],
         t: float = 1.0,
         max_iter: int = 50,
         attr_name: str | None = None,
@@ -67815,11 +67840,12 @@ class Graph:
         Parameters
         ----------
         seeds
-            Dictionary mapping seed nodes, as integer IDs or string labels, to their initial heat.
-            Every other node starts with zero heat. The values need not sum to `1`: the output
-            scales linearly with them. Must contain at least one entry. Integer IDs that are not
-            in the graph are silently ignored (if none match, every node ends with zero heat), and
-            an unknown label raises an error.
+            The seed nodes, as integer IDs or string labels: a dictionary mapping them to their
+            initial heat, or a single node or a list of nodes, each with one unit of heat. Every
+            other node starts with zero heat. The values need not sum to `1`: the output scales
+            linearly with them. There must be at least one seed. Integer IDs that are not in the
+            graph are silently ignored (if none match, every node ends with zero heat), and an
+            unknown label raises an error.
         t
             Diffusion time, which must be positive. Defaults to `1.0`. Larger values let heat
             spread further from the seeds; as `t=` grows the distribution approaches a uniform
@@ -67927,7 +67953,7 @@ class Graph:
         """
         result_ids = rust.heat_diffusion(
             self._graph,
-            self._seed_ids(seeds),
+            self._seed_values(seeds),
             t=t,
             max_iter=max_iter,
         )
