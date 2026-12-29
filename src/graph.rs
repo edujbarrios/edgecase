@@ -538,6 +538,20 @@ impl KeptEdges {
     }
 }
 
+/// Nodes taken out of a graph by `_take_nodes()`, once their edges were, to be put back by
+/// `_restore_nodes()`: each with whether it was selected and its adjacency list, if it had one
+#[pyclass]
+pub struct KeptNodes {
+    nodes: Vec<(Node, bool, Option<Vec<u64>>)>,
+}
+
+#[pymethods]
+impl KeptNodes {
+    fn __len__(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
 /// Main graph structure
 #[pyclass]
 pub struct Graph {
@@ -1274,6 +1288,55 @@ impl Graph {
         }
         self.invalidate_edge_index();
         Ok(())
+    }
+
+    /// `_take_nodes()`
+    fn take_nodes(&mut self, ids: &[u64]) -> PyResult<KeptNodes> {
+        let taking: FxHashSet<u64> = ids.iter().copied().collect();
+        if let Some(edge) = self
+            .edges
+            .iter()
+            .find(|e| taking.contains(&e.source) || taking.contains(&e.target))
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "edge {} still joins nodes being taken",
+                edge.id
+            )));
+        }
+        let mut nodes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(node) = self.nodes.remove(id) else {
+                continue;
+            };
+            if let Some(label) = &node.label {
+                if self.node_labels.get(label) == Some(id) {
+                    self.node_labels.remove(label);
+                }
+            }
+            let selected = self.selected_nodes.remove(id);
+            let adjacency = self.adjacency_list.remove(id);
+            self.deleted_node_ids.insert(*id);
+            nodes.push((node, selected, adjacency));
+        }
+        Ok(KeptNodes { nodes })
+    }
+
+    /// `_restore_nodes()`
+    fn restore_nodes(&mut self, kept: &mut KeptNodes) {
+        for (node, selected, adjacency) in std::mem::take(&mut kept.nodes) {
+            let id = node.id;
+            if let Some(label) = &node.label {
+                self.node_labels.entry(label.clone()).or_insert(id);
+            }
+            if selected {
+                self.selected_nodes.insert(id);
+            }
+            if let Some(list) = adjacency {
+                self.adjacency_list.insert(id, list);
+            }
+            self.deleted_node_ids.remove(&id);
+            self.nodes.insert(id, node);
+        }
     }
 
     /// `_restore_attrs()`
@@ -3673,6 +3736,19 @@ impl Graph {
     #[pyo3(name = "_restore_edges")]
     fn py_restore_edges(&mut self, py: Python, mut kept: PyRefMut<'_, KeptEdges>) -> PyResult<()> {
         self.restore_edges(py, &mut kept)
+    }
+
+    /// Take out the nodes with these IDs, which have no edges left, keeping them to be put
+    /// back by `_restore_nodes()`
+    #[pyo3(name = "_take_nodes")]
+    fn py_take_nodes(&mut self, ids: Vec<u64>) -> PyResult<KeptNodes> {
+        self.take_nodes(&ids)
+    }
+
+    /// Put back the nodes `_take_nodes()` took out (before the edges taken out with them)
+    #[pyo3(name = "_restore_nodes")]
+    fn py_restore_nodes(&mut self, mut kept: PyRefMut<'_, KeptNodes>) {
+        self.restore_nodes(&mut kept)
     }
 
     /// The keys of `values`, times of the graph's type, as starts are stored (see
