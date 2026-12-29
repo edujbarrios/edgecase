@@ -395,9 +395,10 @@ differences drop nodes that are left without edges, while the union keeps every 
 graphs. Where both graphs give the same node or edge a label, an attribute, or a weight, `union()`
 keeps the value from the graph it is called on; [`compose()`](../reference/Graph.compose.qmd) is
 the same operation with the other graph's values taking precedence, which suits applying a batch of
-updates to a base network. Both keep parallel edges, pairing them one for one, and on graphs with
-an edge key or with time, two edges match only if their keys, or else their times, are the same,
-so that the union of two months of messages keeps every message.
+updates to a base network. All of these operations pair parallel edges one for one, and on graphs
+with an edge key or with time, two edges match only if their keys, or else their times, are the
+same, so that the union of two months of messages keeps every message, and their intersection
+only the messages in both.
 [`union_all()`](../reference/Graph.union_all.qmd),
 [`compose_all()`](../reference/Graph.compose_all.qmd), and
 [`intersection_all()`](../reference/Graph.intersection_all.qmd)

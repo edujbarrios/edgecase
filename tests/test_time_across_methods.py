@@ -260,3 +260,30 @@ def test_union_keeps_every_edge_at_another_time(method):
     assert edge_ids(result) == [1, 2, 3, 4]
     assert sorted(result.get_edge_attrs("t").values()) == [1, 3, 5, 6]
     check_index(result)
+
+
+def test_set_operations_match_edges_by_time():
+    # A -> B at 1 and 3 against A -> B at 3 and 5: only the event at 3 is in both
+    g = timed([("A", "B", 1), ("A", "B", 3), ("B", "C", 2)])
+    h = timed([("A", "B", 3), ("A", "B", 5)])
+    shared = g.intersection(h)
+    assert shared.get_edge_attrs("t") == {2: 3}
+    left = g.difference(h)
+    assert left.get_edge_attrs("t") == {1: 1, 3: 2}
+    either = g.symmetric_difference(h)
+    assert sorted(either.get_edge_attrs("t").values()) == [1, 2, 5]
+    assert edge_ids(either) == [1, 3, 4]
+    for result in (left, either):
+        check_index(result)
+    assert g.difference(g).count_edges() == 0
+    assert ec.Graph.intersection_all([g, h, g]).get_edge_attrs("t") == {2: 3}
+
+
+def test_set_operations_compare_the_whole_interval():
+    def spans(ends):
+        df = pl.DataFrame({"source": ["A"] * len(ends), "target": ["B"] * len(ends)})
+        df = df.with_columns(s=pl.lit(1), e=pl.Series(ends))
+        return ec.Graph(edges_df=df, directed=True).set_time("s", end="e")
+
+    assert spans([2]).intersection(spans([3])).count_edges() == 0
+    assert spans([2, 3]).difference(spans([3])).get_edge_attrs("e") == {1: 2}

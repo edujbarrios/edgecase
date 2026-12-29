@@ -122,10 +122,11 @@ highest.
 [`random_walk_with_restart()`](../reference/Graph.random_walk_with_restart.qmd) imagines a walker
 that moves from gene to gene along the interactions and, at every step, jumps back to one of the
 seeds with a fixed probability. The share of time the walker spends at each gene is its score. The
-seeds are given as a dictionary from node ID to weight, here equal weights for the six known genes:
+seeds can be a list of nodes, all weighted alike, or a dictionary from node to weight. Here they
+are the six known genes, by node ID:
 
 ```{python}
-seeds = {ppi.get_id_from_label(gene): 1.0 for gene in known}
+seeds = [ppi.get_id_from_label(gene) for gene in known]
 ppi.random_walk_with_restart(seeds)
 
 candidates = ppi.get_node_df().filter(~pl.col("label").is_in(known))
