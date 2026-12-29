@@ -720,3 +720,27 @@ class TestFromEventsNodes:
         assert g.count_nodes() == 3
         with pytest.raises(ValueError, match="nodes="):
             ec.Graph.from_events(events, "source", "target", "t", node_time="born")
+
+
+class TestUntimedAlways:
+    def test_a_sync_keeps_the_setting_and_revert_restores_it(self):
+        g = ec.Graph(
+            edges_df=pl.DataFrame(
+                {
+                    "source": ["a", "b"],
+                    "target": ["b", "c"],
+                    "valid_from": [1, None],
+                    "valid_to": [None, None],
+                }
+            ),
+            directed=True,
+        ).set_time("valid_from", end="valid_to", untimed="always")
+        before = state(g)
+        # Syncing nodes gives the graph lifetimes, so its time is set again
+        g.time.sync(table([("a", "b")]), 2, nodes=nodes("a", "b", "c"))
+        config = g._graph._time_config()
+        assert (config["node_time"], config["untimed"]) == ("valid_from", "always")
+        assert sorted(g.get_edge_ids(limit=None)) == [1, 2]
+        assert sorted(g.time.at(3).get_edge_ids(limit=None)) == [1, 2]
+        g.time.revert_last()
+        assert state(g) == before
