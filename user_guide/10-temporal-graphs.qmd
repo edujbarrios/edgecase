@@ -707,6 +707,30 @@ rebuilt = ec.Graph.from_snapshots(exports, at="month", **columns)
 rebuilt.get_edge_df(labels=True).equals(org.get_edge_df(labels=True))
 ```
 
+### Keeping the history short
+
+A graph kept in step for years keeps every version of every edge, though a dashboard may only look
+at the last quarter. [`prune()`](../reference/temporal.TimeAccessor.qmd#prune) deletes the history
+before a time: the events before it, the spans over by then, and the nodes whose lifetimes ended,
+with their edges. A node that left and came back starts again from its return, and spans still
+current at the time are kept whole, so the graph from then on is just as it was. A dry run says
+what would go:
+
+```{python}
+team.time.prune(dt.date(2024, 3, 1), dry_run=True)
+```
+
+Cy's first spell, and the line to Raj that ended with it, are gone, and Cy starts from March:
+
+```{python}
+team.time.prune(dt.date(2024, 3, 1))
+team.time.node_lifetimes()
+```
+
+The time summary says the graph was pruned and from when, `drop_isolated=True` also removes the
+nodes the prune left without edges (unless they have lifetimes of their own), and `revert_last()`
+undoes a prune as it does a sync.
+
 ## Time and the rest of EdgeCase
 
 The time configuration stays with the graph through the methods that build new graphs from its
@@ -753,3 +777,4 @@ chat.match(
 | Guard against truncated tables, and undo | `max_ended=`, `dry_run=True`, `g.time.revert_last()` |
 | Apply a feed of inserts, updates, and deletes | `apply_changes(feed)`, `apply_node_changes()` |
 | Build a history from archived snapshots | `from_snapshots(data, at=)`, `from_sequence()` |
+| Delete the history before a time | `g.time.prune(before)` |
