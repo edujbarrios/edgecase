@@ -2006,3 +2006,58 @@ def test_raise_keeps_the_graph_free_of_violations(case, writes):
             assert "is outside the lifetime" in message or "before it starts" in message
             assert state() == before
         assert g.time.violations().height == 0
+
+
+class TestUntimedAlways:
+    def ties(self, untimed="always"):
+        g = graph(
+            ["A", "B", "C"],
+            ["B", "C", "D"],
+            since=[2010, None, 2018],
+            until=[2016, None, None],
+        )
+        return g.set_time("since", end="until", untimed=untimed)
+
+    def test_views_and_windows_include_them(self):
+        g = self.ties()
+        assert g._graph._time_config()["untimed"] == "always"
+        assert g.time.untimed() == [2]
+        assert edge_ids(g.time.at(2017)) == [2]
+        assert edge_ids(g.time.at(2012)) == [1, 2]
+        assert edge_ids(g.time.window(2017, 2019)) == [2, 3]
+        assert edge_ids(g.time.until(2000)) == [2]
+        frame = g.time.windows(every=4, start=2010).metrics("count_edges")
+        assert frame["count_edges"].to_list() == [2, 2, 2]
+
+    def test_without_it_views_leave_them_out(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g = self.ties("never")
+        assert g._graph._time_config()["untimed"] == "never"
+        assert edge_ids(g.time.at(2017)) == []
+        assert edge_ids(g.time.window(2017, 2019)) == [3]
+
+    def test_no_warning_and_the_repr(self):
+        record = caught(lambda: self.ties())
+        assert record == []
+        assert "1 untimed (always present)" in repr(self.ties().time)
+        record = caught(lambda: self.ties("never"))
+        assert len(record) == 1
+        assert "untimed='always' keeps them in every one" in str(record[0].message)
+
+    def test_arguments_checked(self):
+        g = self.ties()
+        with pytest.raises(ValueError, match="untimed= must be 'never' or 'always', not 'all'"):
+            g.set_time("since", end="until", untimed="all")
+        with pytest.raises(ValueError, match="needs start="):
+            g.set_time(None, untimed="always")
+        # Setting time again without it puts the untimed edges back outside time
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g.set_time("since", end="until")
+        assert edge_ids(g.time.at(2017)) == []
+
+    def test_events(self):
+        g = graph(["A", "B"], ["B", "C"], t=[1, None]).set_time("t", untimed="always")
+        assert edge_ids(g.time.at(5)) == [2]
+        assert edge_ids(g.time.at(1)) == [1, 2]
