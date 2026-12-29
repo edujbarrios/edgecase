@@ -2111,6 +2111,7 @@ class Graph:
         order: Optional[Union[Sequence[str], "pl.Enum"]] = None,
         end_inclusive: Optional[Union[bool, str, dt.timedelta]] = None,
         open_end: Any = None,
+        untimed: str = "never",
     ) -> "Graph":
         """
         Say which attributes hold the graph's time, making it a temporal graph.
@@ -2120,7 +2121,8 @@ class Graph:
         half-open, `[start, end)`, so a job that ends on 1 March isn't held on 1 March. A null
         end leaves a span open (a current job), and an end equal to the start makes the edge an
         event at that time. An edge with no start is untimed: it stays in the graph, but no
-        window, view or journey includes it.
+        window, view or journey includes it, unless `untimed="always"` has it present at every
+        time (a road among timetabled trips, say).
 
         The times can be datetimes (with or without a time zone), dates, durations or numbers,
         but all of one kind. Datetimes and durations are kept to the microsecond, as Python's
@@ -2194,6 +2196,11 @@ class Graph:
             A placeholder end that means the span or lifetime is still open, such as
             `dt.date(9999, 12, 31)`: an end equal to it is read as no end. The attribute keeps
             its value. It must be a time of the graph's kind (or a stage). Default is `None`.
+        untimed
+            What an untimed edge means: `"never"` (the default), an edge outside time, which no
+            window, view or journey includes; or `"always"`, an edge present at every time,
+            which every view includes and a journey can cross at any moment, arriving as it
+            departs, as over a presence span.
 
         Returns
         -------
@@ -2217,9 +2224,10 @@ class Graph:
         Warns
         -----
         UserWarning
-            If some edges have no time, if no edge has the `end=` attribute, if some edges are
-            outside the lifetimes of their ends (and `violations="allow"`), or if some ends are
-            in the year 9000 or later, which are almost always placeholders for `open_end=`.
+            If some edges have no time (and `untimed="never"`), if no edge has the `end=`
+            attribute, if some edges are outside the lifetimes of their ends (and
+            `violations="allow"`), or if some ends are in the year 9000 or later, which are
+            almost always placeholders for `open_end=`.
 
         Notes
         -----
@@ -2327,6 +2335,28 @@ class Graph:
         g.time.at("2023-12-31").get_edge_df(labels=True)
         ```
 
+        ### Edges present at every time
+
+        Friendships with the years they lasted, and two siblings, whose tie has no years. With
+        `untimed="always"`, the siblings' edge is in every view:
+
+        ```{python}
+        ties = pl.DataFrame({
+            "source": ["A", "B", "C"],
+            "target": ["B", "C", "D"],
+            "since": [2010, None, 2018],
+            "until": [2016, None, None],
+        })
+        g = ec.Graph(edges_df=ties).set_time("since", end="until", untimed="always")
+        g.time.at(2017).get_edge_df(labels=True)
+        ```
+
+        News from A can cross it at any time, so it reaches C as soon as it reaches B:
+
+        ```{python}
+        g.time.earliest_arrival("A")
+        ```
+
         ### Citations dated by the citing paper
 
         Each paper has the year it was published, and a citation dates from the citing paper:
@@ -2366,6 +2396,7 @@ class Graph:
             order=order,
             end_inclusive=end_inclusive,
             open_end=open_end,
+            untimed=untimed,
         )
 
     @property
@@ -6663,6 +6694,7 @@ class Graph:
         violations: str = "allow",
         end_inclusive: Any = None,
         open_end: Any = None,
+        untimed: str = "never",
         graph_name: Optional[str] = None,
         nodes: Any = None,
         node_key: str = "label",
@@ -6679,7 +6711,8 @@ class Graph:
         become nodes (labelled by their values, converted to strings, in the order the log
         first names them), the other columns become the edges' attributes, and the graph's
         time is set with `time=` as the start, as `set_time()` would set it, along with
-        `end=`, `span=`, `order=`, `violations=`, `end_inclusive=` and `open_end=`.
+        `end=`, `span=`, `order=`, `violations=`, `end_inclusive=`, `open_end=` and
+        `untimed=`.
 
         The events can be a Polars DataFrame or LazyFrame, a pandas DataFrame, or files: a
         path, a directory (a Hive-partitioned dataset, say), a glob such as
@@ -6753,6 +6786,10 @@ class Graph:
         open_end
             An end that marks a span still open, such as `date(9999, 12, 31)`, as in
             `set_time()`. Default is `None`.
+        untimed
+            What an event with no time is: `"never"` (the default), an edge outside time, or
+            `"always"`, present at every time, as in `set_time()`. With `between=`, the events
+            with no time are kept under `"always"`, since every window includes them.
         graph_name
             A name for the graph. Default is `None`.
         nodes
@@ -6922,6 +6959,7 @@ class Graph:
             violations=violations,
             end_inclusive=end_inclusive,
             open_end=open_end,
+            untimed=untimed,
             graph_name=graph_name,
             nodes=nodes,
             node_key=node_key,
