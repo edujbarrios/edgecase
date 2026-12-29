@@ -1625,9 +1625,11 @@ class TestJourneys:
         assert g.time.path("A", "A").height == 0
         assert g.time.path("A", "A").schema["departure"] == pl.Date
         spans = graph(["A"], ["B"], s=[1], e=[3]).set_time("s", end="e")
-        with pytest.raises(NotImplementedError, match="presence spans"):
-            spans.time.earliest_arrival("A", max_wait=1)
+        assert spans.time.earliest_arrival("A", max_wait=1).height == 2
         assert spans.time.earliest_arrival("A").height == 2
+        floats = graph(["A"], ["B"], s=[1.0], e=[3.0]).set_time("s", end="e")
+        with pytest.raises(NotImplementedError, match="presence spans"):
+            floats.time.earliest_arrival("A", max_wait=1.0, min_wait=0.5)
 
     def test_open_spans_end_at_the_last_stage(self):
         # A -> B from a and B -> C from b, both open: with a wait of 3 stages, C can't be
