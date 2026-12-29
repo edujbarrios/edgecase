@@ -707,6 +707,13 @@ def _node_attrs(label: Any, attrs: Any) -> dict:
     return attrs
 
 
+def _clock_ended(graph: "Graph", label: str) -> bool:
+    """Whether the node labelled `label` has ended, so it can be added again under a clock."""
+    from edgecase._clock import ended_at
+
+    return ended_at(graph, graph._graph.id_from_label(label)) is not None
+
+
 def _parse_node_item(item: Any) -> tuple[Any, dict]:
     """Split one `add_nodes()` item into `(label, attrs)`: a bare label or `(label, attrs)`."""
     if isinstance(item, (tuple, list)):
@@ -1418,6 +1425,9 @@ class Graph:
 
     """
 
+    # The graph's clock (`time.clock()`), which a view or a new graph doesn't take
+    _clock = None
+
     def __init__(
         self,
         directed: bool = False,
@@ -1996,6 +2006,8 @@ class Graph:
             result=result,
             sub_steps=sub_steps or [],
         )
+        if self._clock is not None:
+            step.clock = self._clock.shown()
         if self._pending_note is not None:
             step.narration = self._pending_note
             self._pending_note = None
@@ -2809,7 +2821,8 @@ class Graph:
             return
         for s in self._steps:
             sub = f"  [{len(s.sub_steps)} sub-steps]" if s.sub_steps else ""
-            print(f"  Step {s.index + 1:<3d} {s.kind:<14s} {s.method}(){sub}")
+            at = f"  at {s.clock}" if s.clock is not None else ""
+            print(f"  Step {s.index + 1:<3d} {s.kind:<14s} {s.method}(){sub}{at}")
 
     # ==============================================================================
     # Graph Construction
@@ -2957,12 +2970,20 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#one-at-a-time) builds a small graph of
         scientists one node at a time, and shows which way `from_node=` and `to_node=` point.
         """
+        clock = self._clock
+        if clock is not None and clock.stamp is None:
+            from edgecase._clock import stamping
+
+            with stamping(self):
+                return self.add_node(label, type, from_node, to_node, **attributes)
+
         # Resolve the nodes to connect first, so a missing one raises before anything is added
         from_id = None if from_node is None else self._resolve_node_id(from_node, arg="from_node")
         to_id = None if to_node is None else self._resolve_node_id(to_node, arg="to_node")
 
         # The node and its edges go in together or not at all
         mark = self._graph._addition_mark()
+        returned = False
         with self._atomic():
             # Handle direct Rust Node object (for backward compatibility)
             if isinstance(label, rust.Node):
@@ -2976,11 +2997,24 @@ class Graph:
                     attributes = attributes.copy() if attributes else {}
                     attributes["type"] = type
 
-                # Let Rust auto-assign the ID (pass 0 to trigger auto-assignment)
-                node = rust.Node(
-                    id=0, label=str_label, attributes=attributes if attributes else None
-                )
-                new_id = self._graph.add_node(node)
+                node_attrs = attributes
+                if clock is not None:
+                    # Under a clock, a node that ended comes back, and a new one starts then
+                    from edgecase import _clock
+
+                    if str_label is not None and self._graph.has_node_label(str_label):
+                        returned = _clock.reopen(self, str_label, attributes)
+                    if not returned:
+                        node_attrs = clock.stamp.node_attrs(attributes)
+
+                if returned:
+                    new_id = self._graph.id_from_label(str_label)
+                else:
+                    # Let Rust auto-assign the ID (pass 0 to trigger auto-assignment)
+                    node = rust.Node(
+                        id=0, label=str_label, attributes=node_attrs if node_attrs else None
+                    )
+                    new_id = self._graph.add_node(node)
 
             # Add edges if from_node or to_node specified
             with self._no_recording():
@@ -2995,12 +3029,15 @@ class Graph:
             attrs_str = "".join(f", {k}={v!r}" for k, v in attributes.items()) if attributes else ""
             type_str = f", type={type!r}" if type is not None else ""
             code = f"G.add_node({str_label!r}{type_str}{attrs_str})"
-            delta = StepDelta(nodes_added=[str_label])
+            if returned:
+                kind, delta = KIND_MUTATE, StepDelta(nodes_mutated=[str_label])
+            else:
+                kind, delta = KIND_BUILD_NODES, StepDelta(nodes_added=[str_label])
             if from_node is not None:
                 delta.edges_added.append((str(str_label), str(from_node)))
             if to_node is not None:
                 delta.edges_added.append((str(to_node), str(str_label)))
-            self._record_step(KIND_BUILD_NODES, "add_node", code, delta=delta)
+            self._record_step(kind, "add_node", code, delta=delta)
         self._warn_times(mark)
 
         return self
@@ -3169,16 +3206,28 @@ class Graph:
         attributes with `(label, attributes)` tuples, and adds nodes from a dictionary and a
         `range`.
         """
+        clock = self._clock
+        if clock is not None and clock.stamp is None:
+            from edgecase._clock import stamping
+
+            with stamping(self):
+                return self.add_nodes(nodes, type, **shared_attrs)
+
         # Read the input once (it may be a generator) and validate it before adding anything
         if isinstance(nodes, dict):
             items = [(label, _node_attrs(label, attrs)) for label, attrs in nodes.items()]
         else:
             items = [_parse_node_item(item) for item in nodes]
-        # Labels are unique: reject clashes with the graph or within the batch up front
+
+        # Labels are unique: reject clashes with the graph or within the batch up front (under a
+        # clock, a node that ended can be added again, and comes back)
         seen: set[str] = set()
         for label, _ in items:
             label = str(label)
-            if label in seen or self._graph.has_node_label(label):
+            if label in seen or (
+                self._graph.has_node_label(label)
+                and (clock is None or not _clock_ended(self, label))
+            ):
                 raise ValueError(f"Node with label '{label}' already exists")
             seen.add(label)
 
@@ -3373,6 +3422,13 @@ class Graph:
             self._graph.add_edge(source)
             return self
 
+        clock = self._clock
+        if clock is not None and clock.stamp is None:
+            from edgecase._clock import stamping
+
+            with stamping(self):
+                return self.add_edge(source, target, rel, weight, auto_create_nodes, **attributes)
+
         # Nodes auto-created for an edge that then fails are taken out again
         mark = self._graph._addition_mark()
         with self._atomic() if auto_create_nodes else nullcontext():
@@ -3398,13 +3454,16 @@ class Graph:
                 attributes = attributes.copy() if attributes else {}
                 attributes["rel"] = rel
 
+            # Under a clock, the edge starts then
+            edge_attrs = attributes if clock is None else clock.stamp.edge_attrs(attributes)
+
             # Create edge with auto-assigned ID (0 triggers auto-assignment)
             edge = rust.Edge(
                 id=0,
                 source=source_id,
                 target=target_id,
                 weight=weight,
-                attributes=attributes if attributes else None,
+                attributes=edge_attrs if edge_attrs else None,
             )
             self._graph.add_edge(edge)
 
@@ -3609,6 +3668,13 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#many-at-once-1) mixes the four shapes of
         edge in one list of flights, with shared attributes that each edge can override.
         """
+        clock = self._clock
+        if clock is not None and clock.stamp is None:
+            from edgecase._clock import stamping
+
+            with stamping(self):
+                return self.add_edges(edges, rel, weight, auto_create_nodes, **shared_attrs)
+
         # Validate every item before adding anything, so a malformed list adds no edges
         parsed = [_parse_edge_item(item) for item in edges]
 
@@ -5843,6 +5909,8 @@ class Graph:
         [Transforming graphs](../user-guide/transforming.qmd#merging-nodes) compares the methods
         that merge nodes.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "nodes")
         if isinstance(nodes, (str, int)):
             raise TypeError(f"nodes= must be a list of node IDs or labels; got {nodes!r}")
         nodes = list(nodes)
@@ -7440,6 +7508,8 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#deleting-nodes-and-edges) deletes a
         station from a transit graph along with its edges.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "nodes")
         # NodeNotFoundError is also a KeyError, which this method has always raised
         node_id = self._resolve_node_id(node, auto_create=False)
 
@@ -7584,6 +7654,8 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#deleting-nodes-and-edges) explains which
         edge goes when parallel edges join the same two nodes.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "edges")
         if id is not None:
             # Delete by edge ID
             if not self.has_edge_id(id):
@@ -7720,6 +7792,8 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#deleting-nodes-and-edges) compares
         deleting an edge by its endpoints and by its ID.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "edges")
         if not self.has_edge_id(edge_id):
             raise EdgeNotFoundError(f"Edge with ID {edge_id} does not exist")
         src_label = tgt_label = None
@@ -7835,6 +7909,8 @@ class Graph:
         [Selections](../user-guide/selections.qmd#acting-on-selected-nodes) prunes every member with
         a single friend from a copy of the karate club.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "nodes")
         selected = self.get_selected_node_ids()
 
         removed_labels = []
@@ -7945,6 +8021,8 @@ class Graph:
         [Selections](../user-guide/selections.qmd#selecting-edges) deletes the single encounters of
         *Les Misérables*, which splits the network into 20 pieces.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "edges")
         selected = self.get_selected_edge_ids()
 
         removed_edges = []
@@ -8078,6 +8156,8 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#cleaning-up) compares the three ways of
         making a graph simple.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "edges")
         before = self._edges_by_id() if self._recording_depth == 0 else None
         self._graph.remove_selfloops()
 
@@ -8223,6 +8303,8 @@ class Graph:
         [Building graphs](../user-guide/building-graphs.qmd#cleaning-up) compares the three ways of
         making a graph simple.
         """
+        if self._clock is not None:
+            self._clock.refuse_delete(self, "edges")
         before = self._edges_by_id() if self._recording_depth == 0 else None
         self._graph.remove_duplicate_edges(keep_distinct_attributes)
 
@@ -43593,7 +43675,15 @@ class Graph:
             # Single value applied to all target edges
             ids, new_values = list(target_edge_ids), [values] * len(target_edge_ids)
         # All checked before any is set, so a bad value changes nothing
-        self._graph.set_edge_attr_many(edge_attr, ids, new_values)
+        clock = self._clock
+        if clock is None:
+            self._graph.set_edge_attr_many(edge_attr, ids, new_values)
+        else:
+            # Under a clock, a tracked attribute's change starts a new version of the edge
+            from edgecase import _clock
+
+            with _clock.stamping(self):
+                _clock.set_edge_attrs(self, edge_attr, ids, new_values, edge_ids is not None)
 
         if self._recording_depth == 0:
             n = len(target_edge_ids)
