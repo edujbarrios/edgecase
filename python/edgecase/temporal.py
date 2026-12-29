@@ -1463,7 +1463,8 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans, which journeys don't support yet.
+            With `max_wait=` over presence spans with float times and `strict=True` or a
+            `min_wait=`, which journeys don't support yet.
 
         See Also
         --------
@@ -1571,7 +1572,8 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans, which journeys don't support yet.
+            With `max_wait=` over presence spans with float times and `strict=True` or a
+            `min_wait=`, which journeys don't support yet.
 
         See Also
         --------
@@ -1664,8 +1666,8 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`, or `objective="fastest"` over stages.
         NotImplementedError
-            With `max_wait=`, or `objective="fastest"`, over presence spans, which journeys don't
-            support yet.
+            With `max_wait=` or `objective="fastest"` over presence spans with float times and
+            `strict=True` or a `min_wait=`, which journeys don't support yet.
 
         Examples
         --------
