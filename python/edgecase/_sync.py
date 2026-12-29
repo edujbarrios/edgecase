@@ -595,6 +595,12 @@ def _value_dtype(value) -> pl.DataType:
     return pl.Series([value]).dtype
 
 
+def _rows_of(frame: pl.DataFrame, positions: pl.Series, names: list, extra: list) -> pl.DataFrame:
+    """The columns `names` of the rows of `frame` at `positions`, with the Series `extra`
+    (built from Series, since a frame of no columns has no rows)."""
+    return pl.DataFrame([frame[name][positions] for name in names] + extra)
+
+
 def _merged_records(olds, new: int) -> list[int]:
     """`_merged_record()` of each of `olds` with `new`, working out each distinct pair once."""
     merged: dict = {}
@@ -845,7 +851,7 @@ class _EdgeTable:
                 self.sources.alias(P + "src").cast(pl.UInt64),
                 self.targets.alias(P + "tgt").cast(pl.UInt64),
             ]
-        ).hstack(self.table.select(self.names))
+        ).hstack([self.table[n] for n in self.names])
         frame = frame.with_row_index(P + "row").with_columns(_key_exprs(self))
         return frame
 
@@ -975,7 +981,7 @@ def _plan_snapshot(table: _EdgeTable, at: tuple, max_ended) -> tuple[_Plan, int]
         times = {run.start: pl.Series(run.start, [start_value] * n, dtype=new_columns[run.start])}
         if run.open_end is not None:
             times[run.end] = pl.Series(run.end, [run.open_end] * n, dtype=new_columns[run.end])
-        frame = table.table[positions].select(table.names).hstack(list(times.values()))
+        frame = _rows_of(table.table, positions, table.names, list(times.values()))
         names = table.names + list(times)
         base = len(plan.versions)
         plan.inserts = (frame, names, table.sources[positions], table.targets[positions])
@@ -1522,7 +1528,7 @@ def _plan_feed(
         if run.open_end is not None:
             end_dtype = _value_dtype(run.open_end)
             times.append(pl.Series(run.end, [run.open_end] * len(positions), dtype=end_dtype))
-        frame = table.table[positions].select(names).hstack(times)
+        frame = _rows_of(table.table, positions, names, times)
         plan.inserts = (
             frame,
             names + [t.name for t in times],
