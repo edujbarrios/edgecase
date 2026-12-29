@@ -731,6 +731,57 @@ The time summary says the graph was pruned and from when, `drop_isolated=True` a
 nodes the prune left without edges (unless they have lifetimes of their own), and `revert_last()`
 undoes a prune as it does a sync.
 
+## Building with a clock
+
+An application that builds a graph as things happen, such as a Shiny app reacting to messages or
+a consumer reading a queue, makes its changes one call at a time, rather than with tables of
+state. [`clock()`](../reference/temporal.TimeAccessor.qmd#clock) gives the graph a current time,
+and the changes made under it are stamped with it: `add_node()`, `add_nodes()`, `add_edge()`, and
+`add_edges()` start lifetimes and spans at the clock's time, and `end_edges()` and `end_nodes()`
+end them then. A graph without time is given spans from `valid_from` to `valid_to`. Here a
+service map is built over a morning, with a version of an edge kept for each change of its
+`status`:
+
+```{python}
+services = ec.Graph(directed=True).time.clock(dt.datetime(2024, 6, 1, 9), track="status")
+services.add_edges(
+    [("web", "api"), ("api", "db"), ("api", "cache")], auto_create_nodes=True, status="ok"
+)
+
+services.time.clock(dt.datetime(2024, 6, 1, 9, 30))
+services.set_edge_attrs("status", "slow", edge_ids=services.find_edge_ids("api", "cache"))
+
+services.time.clock(dt.datetime(2024, 6, 1, 10))
+services.time.end_nodes("cache", end_edges=True)
+services.add_edge("api", "search", auto_create_nodes=True, status="ok")
+services.get_edge_df(labels=True)
+```
+
+The change to the cache's `status` ended its edge and started a new version, and retiring the
+cache ended that version. The views and journeys see the history as they would one loaded from a
+log, and the step log keeps the time of each call:
+
+```{python}
+services.print_steps()
+```
+
+The clock only moves forward, and a node that ended and is added again comes back, with a gap in
+its lifetime. Since a delete would erase the past, the deletes raise while the graph keeps its
+history, and point to the ending that keeps it:
+
+```{python}
+try:
+    services.delete_edge("web", "api")
+except ValueError as error:
+    print(error)
+```
+
+With `history=False`, the deletes work and nothing makes versions; `record_as=` also writes the
+clock's time to an attribute of each node and edge a call changes. In an application,
+`clock("now")` or a function, such as one giving the time of the message being handled, sets the
+time of each call as it's made, and `clock(None)` stops the clock. Times given to a call are kept,
+so a message that says when it happened can still say so. Views and new graphs have no clock.
+
 ## Time and the rest of EdgeCase
 
 The time configuration stays with the graph through the methods that build new graphs from its
@@ -778,3 +829,5 @@ chat.match(
 | Apply a feed of inserts, updates, and deletes | `apply_changes(feed)`, `apply_node_changes()` |
 | Build a history from archived snapshots | `from_snapshots(data, at=)`, `from_sequence()` |
 | Delete the history before a time | `g.time.prune(before)` |
+| Stamp changes with the current time | `g.time.clock(t, track=)`, then `add_edge()` and others |
+| End edges and nodes under a clock | `g.time.end_edges(ids)`, `end_nodes(labels)` |
