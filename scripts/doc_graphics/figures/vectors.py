@@ -15,6 +15,11 @@ missing attribute. vector_search() (`compute`, querying) searches from Tim, `sof
 is, and the two nearest are `accent`, as in the table of scores. add_knn_edges()
 (`transform`, similarity) joins each person to the nearest other: the new SIMILAR_TO edges,
 with their scores, are `accent`; Bob and Tim, already joined, get no second edge.
+
+from_multimodal() (`transform`, similarity) goes from a table of three images and two texts,
+each with its embedding, to the graph: the images in a row above the texts (`g2`), the
+similarity edges with their scores, the cross-modal ones `accent`, and each known caption a
+HAS_CAPTION edge bowed beside the cross-modal edge it runs parallel to.
 """
 
 from core import Scene, compute, figure, place, transform
@@ -128,3 +133,58 @@ def add_knn_edges(s: Scene) -> None:
     _draw(s, right, edges=[("Bob", "Tim"),
                            *[(a, b, {"weight": w, "style": "accent"}) for a, b, w in added]],
           prefix="r.")
+
+
+# from_multimodal: three of Leech's illustrations and two captions, with two-number embeddings
+IMAGES = {"marley.jpg": [1, 0.1], "spirit.jpg": [0.9, 0.5], "ball.jpg": [0.1, 1]}
+TEXTS = {"Marley's Ghost": [0.9, 0.3], "Fezziwig's Ball": [0.3, 0.9]}
+CAPTIONS = [(0, 0), (2, 1)]
+RECORDS = {"image:0": (0, 0), "image:1": (1.2, 0), "image:2": (2.4, 0),
+           "text:0": (0.6, 1.3), "text:1": (2.4, 1.3)}
+
+
+@figure("from_multimodal", "similarity", "Images and texts",
+        "Before: a table of five records, each with a two-number embedding: three images, "
+        "marley.jpg, spirit.jpg and ball.jpg, and two texts, Marley's Ghost and Fezziwig's "
+        "Ball. After from_multimodal() with k equal to 1, a threshold of 0.8 and two known "
+        "captions, the three images in a row above the two texts, which are in a second color. "
+        "The two ghost pictures are joined by an image similarity of 0.92. In the accent color, "
+        "the cross-modal edges join each record to its nearest of the other kind: both ghost "
+        "pictures to Marley's Ghost, at 0.98, and the ball to Fezziwig's Ball, at 0.98. Each "
+        "known caption is a HAS_CAPTION edge, labeled caption, bowed beside the cross-modal "
+        "edge between the same picture and text.")
+def from_multimodal(s: Scene) -> None:
+    import edgecase as ec
+
+    g = ec.from_multimodal(list(IMAGES), list(TEXTS), list(IMAGES.values()),
+                           list(TEXTS.values()), CAPTIONS, k=1, threshold=0.8)
+    edges = [(a, b, rel, w) for _, a, b, rel, w in g.get_edge_df(labels=True).iter_rows()]
+    shown = [(a, b, rel, f"{w:.2f}") for a, b, rel, w in edges]
+    assert shown == [
+        ("image:0", "image:1", "IMAGE_SIMILARITY", "0.92"),
+        ("image:0", "text:0", "CROSS_MODAL_SIMILARITY", "0.98"),
+        ("image:1", "text:0", "CROSS_MODAL_SIMILARITY", "0.98"),
+        ("image:2", "text:1", "CROSS_MODAL_SIMILARITY", "0.98"),
+        ("image:0", "text:0", "HAS_CAPTION", "1.00"),
+        ("image:2", "text:1", "HAS_CAPTION", "1.00"),
+    ]
+
+    left, right = transform(s, "images, texts and their embeddings",
+                            "ec.from_multimodal(..., k=1, threshold=0.8)")
+    rows = [["record", "value", "embedding"],
+            *[[f"image:{i}", name, _show(v)] for i, (name, v) in enumerate(IMAGES.items())],
+            *[[f"text:{i}", name, _show(v)] for i, (name, v) in enumerate(TEXTS.items())]]
+    s.table_centered(left, rows, [60, 110, 76])
+
+    def style(a, rel, w):
+        # The captions bow to the left; the ball's score sits higher, clear of its caption's
+        if rel == "HAS_CAPTION":
+            return {"weight": "caption", "style": "g2", "bend": 30}
+        kind = {"style": "accent"} if rel.startswith("CROSS") else {}
+        return {"weight": w, **kind, **({"weight_t": 0.3} if a == "image:2" else {})}
+
+    s.graph(place(RECORDS, right, unit=UNIT),
+            [(a, b, style(a, rel, w)) for a, b, rel, w in shown],
+            labels=False, styles={"text:0": "g2", "text:1": "g2"})
+    for k in RECORDS:
+        _name(s, k, k, "n" if k.startswith("image") else "s")
