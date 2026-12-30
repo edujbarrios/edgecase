@@ -640,6 +640,67 @@ pub fn vector_knn_pairs(
     }))
 }
 
+/// The pairs of `vector_knn_between()`
+fn knn_across(
+    a: &[&Vector],
+    b: &[&Vector],
+    k: usize,
+    metric: Metric,
+    threshold: Option<f64>,
+) -> Vec<(usize, usize, f64)> {
+    // Each vector of `from` with its `k` closest of `to`, as `(from index, to index, score)`
+    let nearest = |from: &[&Vector], to: &[&Vector]| -> Vec<(usize, usize, f64)> {
+        (0..from.len())
+            .into_par_iter()
+            .flat_map_iter(|i| {
+                let x = from[i];
+                let scored: Vec<(usize, f64)> = to
+                    .iter()
+                    .enumerate()
+                    .map(|(j, y)| (j, metric.score(x, y)))
+                    .filter(|&(_, s)| metric.within(s, threshold))
+                    .collect();
+                closest(scored, Some(k), metric)
+                    .into_iter()
+                    .map(move |(j, s)| (i, j, s))
+            })
+            .collect()
+    };
+    let mut pairs = nearest(a, b);
+    pairs.extend(nearest(b, a).into_iter().map(|(j, i, s)| (i, j, s)));
+    pairs.sort_unstable_by_key(|x| (x.0, x.1));
+    pairs.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1);
+    pairs
+}
+
+/// The pairs `(i, j, score)` of a vector `i` of `a` and a vector `j` of `b` where either is among
+/// the other's `k` closest on the other side (within `threshold`), each pair once, sorted by
+/// `(i, j)`.
+#[pyfunction]
+#[pyo3(signature = (a, b, k, metric, threshold=None))]
+pub fn vector_knn_between(
+    py: Python<'_>,
+    a: Vec<Py<Vector>>,
+    b: Vec<Py<Vector>>,
+    k: usize,
+    metric: &str,
+    threshold: Option<f64>,
+) -> PyResult<Vec<(usize, usize, f64)>> {
+    let metric = Metric::parse(metric)?;
+    let dim = if a.is_empty() {
+        first_dim(&b)
+    } else {
+        first_dim(&a)
+    };
+    check_dims(&a, dim, "the first vector has")?;
+    check_dims(&b, dim, "the first vector has")?;
+    Ok(py.allow_threads(|| {
+        let a: Vec<&Vector> = a.iter().map(|v| v.get()).collect();
+        let b: Vec<&Vector> = b.iter().map(|v| v.get()).collect();
+        knn_across(&a, &b, k, metric, threshold)
+    }))
+}
+
 /// The pairs `(i, j, similarity)` with `i < j`, in the same block, whose cosine similarity is at
 /// least `threshold`, sorted by `(i, j)`.
 #[pyfunction]
@@ -863,6 +924,25 @@ mod tests {
             lane_sum(19, |i| (x[i] - y[i]) * (x[i] - y[i])).sqrt(),
             distance(&a, &b)
         );
+    }
+
+    #[test]
+    fn knn_across_joins_either_way() {
+        let a = [vector(&[1.0, 0.0]), vector(&[0.0, 1.0])];
+        let b = [
+            vector(&[1.0, 0.1]),
+            vector(&[1.0, 0.2]),
+            vector(&[0.1, 1.0]),
+        ];
+        let (a, b): (Vec<&Vector>, Vec<&Vector>) = (a.iter().collect(), b.iter().collect());
+        let pairs: Vec<(usize, usize)> = knn_across(&a, &b, 1, Metric::Cosine, None)
+            .into_iter()
+            .map(|(i, j, _)| (i, j))
+            .collect();
+        // a0's nearest is b0, a1's is b2, and b1's is a0
+        assert_eq!(pairs, vec![(0, 0), (0, 1), (1, 2)]);
+        assert!(knn_across(&a, &b, 1, Metric::Cosine, Some(0.999)).is_empty());
+        assert!(knn_across(&a, &[], 3, Metric::Cosine, None).is_empty());
     }
 
     #[test]
