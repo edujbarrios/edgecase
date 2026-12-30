@@ -31,6 +31,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vectors::node_vectors, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::vector_top_k, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::vector_knn_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(vectors::vector_knn_between, m)?)?;
     m.add_function(wrap_pyfunction!(vectors::similar_vector_pairs, m)?)?;
     m.add_class::<vectors::SimilarityValues>()?;
     m.add_function(wrap_pyfunction!(vectors::read_similarity_values, m)?)?;
