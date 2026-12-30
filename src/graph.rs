@@ -538,6 +538,20 @@ impl KeptEdges {
     }
 }
 
+/// Nodes taken out of a graph by `_take_nodes()`, once their edges were, to be put back by
+/// `_restore_nodes()`: each with whether it was selected and its adjacency list, if it had one
+#[pyclass]
+pub struct KeptNodes {
+    nodes: Vec<(Node, bool, Option<Vec<u64>>)>,
+}
+
+#[pymethods]
+impl KeptNodes {
+    fn __len__(&self) -> usize {
+        self.nodes.len()
+    }
+}
+
 /// Main graph structure
 #[pyclass]
 pub struct Graph {
@@ -1274,6 +1288,55 @@ impl Graph {
         }
         self.invalidate_edge_index();
         Ok(())
+    }
+
+    /// `_take_nodes()`
+    fn take_nodes(&mut self, ids: &[u64]) -> PyResult<KeptNodes> {
+        let taking: FxHashSet<u64> = ids.iter().copied().collect();
+        if let Some(edge) = self
+            .edges
+            .iter()
+            .find(|e| taking.contains(&e.source) || taking.contains(&e.target))
+        {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "edge {} still joins nodes being taken",
+                edge.id
+            )));
+        }
+        let mut nodes = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(node) = self.nodes.remove(id) else {
+                continue;
+            };
+            if let Some(label) = &node.label {
+                if self.node_labels.get(label) == Some(id) {
+                    self.node_labels.remove(label);
+                }
+            }
+            let selected = self.selected_nodes.remove(id);
+            let adjacency = self.adjacency_list.remove(id);
+            self.deleted_node_ids.insert(*id);
+            nodes.push((node, selected, adjacency));
+        }
+        Ok(KeptNodes { nodes })
+    }
+
+    /// `_restore_nodes()`
+    fn restore_nodes(&mut self, kept: &mut KeptNodes) {
+        for (node, selected, adjacency) in std::mem::take(&mut kept.nodes) {
+            let id = node.id;
+            if let Some(label) = &node.label {
+                self.node_labels.entry(label.clone()).or_insert(id);
+            }
+            if selected {
+                self.selected_nodes.insert(id);
+            }
+            if let Some(list) = adjacency {
+                self.adjacency_list.insert(id, list);
+            }
+            self.deleted_node_ids.remove(&id);
+            self.nodes.insert(id, node);
+        }
     }
 
     /// `_restore_attrs()`
@@ -2986,13 +3049,14 @@ impl Graph {
     /// dated by its ends' starts; with `raise_violations`, an edge outside an end's lifetime
     /// is an error, now and on later writes; with `from_beginning`, a node's start that isn't
     /// declared is the beginning rather than its first edge's. `end_inclusive` makes ends
-    /// inclusive (by a unit, or by `end_length` microseconds), and an end equal to `open_end`
-    /// leaves its span open. Also returns warnings about the times, for Python to issue.
+    /// inclusive (by a unit, or by `end_length` microseconds), an end equal to `open_end`
+    /// leaves its span open, and `untimed_always` has the untimed edges present at every time.
+    /// Also returns warnings about the times, for Python to issue.
     #[allow(clippy::too_many_arguments)]
     #[pyo3(name = "_set_time", signature = (start, end=None, transit=false, node_time=None,
         node_end=None, order=None, edge_time_from=None, raise_violations=false,
         from_beginning=false, end_inclusive=None, end_length=None, open_end=None,
-        require_timed=true))]
+        untimed_always=false, require_timed=true))]
     fn py_set_time(
         &mut self,
         py: Python,
@@ -3008,6 +3072,7 @@ impl Graph {
         end_inclusive: Option<bool>,
         end_length: Option<i64>,
         open_end: Option<Py<PyAny>>,
+        untimed_always: bool,
         require_timed: bool,
     ) -> PyResult<TimeCounts> {
         let derive = edge_time_from.as_deref().map(Derive::parse).transpose()?;
@@ -3029,6 +3094,7 @@ impl Graph {
             from_beginning,
             inclusive,
             open_end,
+            untimed_always,
         };
         self.set_time_config(py, spec, require_timed)
     }
@@ -3670,6 +3736,19 @@ impl Graph {
     #[pyo3(name = "_restore_edges")]
     fn py_restore_edges(&mut self, py: Python, mut kept: PyRefMut<'_, KeptEdges>) -> PyResult<()> {
         self.restore_edges(py, &mut kept)
+    }
+
+    /// Take out the nodes with these IDs, which have no edges left, keeping them to be put
+    /// back by `_restore_nodes()`
+    #[pyo3(name = "_take_nodes")]
+    fn py_take_nodes(&mut self, ids: Vec<u64>) -> PyResult<KeptNodes> {
+        self.take_nodes(&ids)
+    }
+
+    /// Put back the nodes `_take_nodes()` took out (before the edges taken out with them)
+    #[pyo3(name = "_restore_nodes")]
+    fn py_restore_nodes(&mut self, mut kept: PyRefMut<'_, KeptNodes>) {
+        self.restore_nodes(&mut kept)
     }
 
     /// The keys of `values`, times of the graph's type, as starts are stored (see

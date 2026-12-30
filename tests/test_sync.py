@@ -1,5 +1,5 @@
 """Tests for syncing graphs with time to tables of state and to change feeds: g.time.sync(),
-apply_changes(), their node counterparts, end_edges(), end_nodes(), revert_last(),
+apply_changes(), their node counterparts, end_edges(), end_nodes(), prune(), revert_last(),
 node_lifetimes(), Graph.from_snapshots() and Graph.from_sequence()."""
 
 import datetime as dt
@@ -11,7 +11,7 @@ import polars as pl
 import pytest
 from edgecase.errors import NodeNotFoundError
 from edgecase.temporal import Changes
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 D = dt.date
@@ -720,3 +720,237 @@ class TestFromEventsNodes:
         assert g.count_nodes() == 3
         with pytest.raises(ValueError, match="nodes="):
             ec.Graph.from_events(events, "source", "target", "t", node_time="born")
+
+
+class TestUntimedAlways:
+    def test_a_sync_keeps_the_setting_and_revert_restores_it(self):
+        g = ec.Graph(
+            edges_df=pl.DataFrame(
+                {
+                    "source": ["a", "b"],
+                    "target": ["b", "c"],
+                    "valid_from": [1, None],
+                    "valid_to": [None, None],
+                }
+            ),
+            directed=True,
+        ).set_time("valid_from", end="valid_to", untimed="always")
+        before = state(g)
+        # Syncing nodes gives the graph lifetimes, so its time is set again
+        g.time.sync(table([("a", "b")]), 2, nodes=nodes("a", "b", "c"))
+        config = g._graph._time_config()
+        assert (config["node_time"], config["untimed"]) == ("valid_from", "always")
+        assert sorted(g.get_edge_ids(limit=None)) == [1, 2]
+        assert sorted(g.time.at(3).get_edge_ids(limit=None)) == [1, 2]
+        g.time.revert_last()
+        assert state(g) == before
+
+
+def spans_graph(rows, untimed="never"):
+    """A directed graph of spans from (source, target, start, end) rows."""
+    return ec.Graph(
+        edges_df=pl.DataFrame(
+            rows,
+            schema={"source": pl.String, "target": pl.String, "s": pl.Int64, "e": pl.Int64},
+            orient="row",
+        ),
+        directed=True,
+    ).set_time("s", end="e", untimed=untimed)
+
+
+def edge_rows(g):
+    return rows_of(g.get_edge_df(labels=True), ["source", "target", "s", "e"])
+
+
+class TestPrune:
+    def test_events_before_go(self):
+        g = ec.Graph(
+            edges_df=table([("a", "b"), ("b", "c"), ("c", "d")], t=[1, 2, 3]), directed=True
+        ).set_time("t")
+        changes = g.time.prune(2)
+        assert repr(changes) == "prune before 2: 1 deleted"
+        assert changes.deleted == [1] and changes.nodes_deleted == []
+        assert rows_of(g.get_edge_df(labels=True), ["source", "target", "t"]) == [
+            ("b", "c", 2),
+            ("c", "d", 3),
+        ]
+        # The node is kept, with no edges, unless drop_isolated=True
+        assert g.count_nodes() == 4
+
+    def test_spans_that_ended_go(self):
+        # Ends are exclusive: the span to 4 is over before 4
+        g = spans_graph([("a", "b", 1, 4), ("b", "c", 1, 5), ("c", "d", 2, None), ("d", "e", 5, 6)])
+        assert g.time.prune(4).deleted == [1]
+        assert edge_rows(g) == [("b", "c", 1, 5), ("c", "d", 2, None), ("d", "e", 5, 6)]
+
+    def test_inclusive_ends(self):
+        # An inclusive end of 3 is over before 4, but not before 3
+        g = spans_graph([("a", "b", 1, 3), ("b", "c", 1, 2)])
+        g = g.set_time("s", end="e", end_inclusive=True)
+        assert g.time.prune(3).deleted == [2]
+        assert g.time.prune(4).deleted == [1]
+
+    def test_ordinal_stages(self):
+        g = ec.Graph(
+            edges_df=table([("a", "b"), ("b", "c")], s=["egg", "larva"], e=["egg", "adult"]),
+            directed=True,
+        ).set_time("s", end="e", order=["egg", "larva", "pupa", "adult"])
+        changes = g.time.prune("larva")
+        assert repr(changes) == "prune before larva: 1 deleted"
+        assert "  pruned: before larva" in repr(g.time)
+
+    def test_untimed_edges_stay(self):
+        for untimed in ("never", "always"):
+            g = spans_graph([("a", "b", None, None), ("b", "c", 1, 2)], untimed=untimed)
+            assert g.time.prune(5).deleted == [2]
+            assert edge_rows(g) == [("a", "b", None, None)]
+
+    def test_nodes_that_ended_go_with_their_edges(self):
+        g = ec.Graph()
+        g.time.sync(table([("a", "b"), ("c", "d")]), 1, nodes=nodes("a", "b", "c", "d"))
+        g.time.sync(table([("a", "b")]), 2, nodes=nodes("a", "b", "d"), max_ended=None)
+        # c ended at 2: it and its edge go, though d stays, with no edges
+        changes = g.time.prune(3)
+        assert changes.nodes_deleted == [3] and changes.deleted == [2]
+        assert sorted(g.get_node_df()["label"].to_list()) == ["a", "b", "d"]
+        assert g.time.violations().height == 0
+
+    def test_a_node_that_came_back_starts_again(self):
+        g = ec.Graph()
+        g.time.sync_nodes(nodes("a", "b"), 1)
+        g.time.sync_nodes(nodes("a"), 3, max_ended=None)
+        g.time.sync_nodes(nodes("a", "b"), 5)
+        g.time.sync_nodes(nodes("a"), 7, max_ended=None)
+        g.time.sync_nodes(nodes("a", "b"), 9)
+        # Before 4, only b's first span is over
+        changes = g.time.prune(4)
+        assert changes.nodes_updated == [2]
+        assert g.time.node_lifetimes().filter(pl.col("label") == "b").rows() == [
+            (2, "b", 5, 7, False),
+            (2, "b", 9, None, False),
+        ]
+        assert g.get_node(2).attributes["valid_from"] == 5
+        # Before 9, its second is too
+        g.time.prune(9)
+        assert g.time.node_lifetimes().filter(pl.col("label") == "b").rows() == [
+            (2, "b", 9, None, False)
+        ]
+        assert repr(g.time).count("pruned: before 9") == 1
+
+    def test_drop_isolated(self):
+        g = ec.Graph(edges_df=table([("a", "b"), ("b", "c")], t=[1, 3]), directed=True)
+        g.add_node("z")
+        g.set_time("t")
+        changes = g.time.prune(2, drop_isolated=True)
+        # a lost its only edge; z never had one, so it stays
+        assert repr(changes) == "prune before 2: 1 deleted, 1 node deleted"
+        assert sorted(g.get_node_df()["label"].to_list()) == ["b", "c", "z"]
+
+    def test_drop_isolated_keeps_declared_lifetimes(self):
+        g = ec.Graph()
+        g.time.sync(table([("a", "b")]), 1, nodes=nodes("a", "b", "c"))
+        g.time.sync(table([("b", "c")]), 2, max_ended=None)
+        # a is still alive, so it stays though its edge ended
+        assert g.time.prune(3, drop_isolated=True).nodes_deleted == []
+        assert g.count_nodes() == 3
+
+    def test_dry_run_and_revert(self):
+        g = ec.Graph()
+        g.time.sync(table([("a", "b"), ("b", "c")]), 1, nodes=nodes("a", "b", "c"))
+        g.time.sync(table([("a", "b")]), 2, nodes=nodes("a", "b"), max_ended=None)
+        g.time.sync(table([("a", "b")]), 4, nodes=nodes("a", "b", "c"))
+        g.select_nodes_by_id([1])
+        before = state(g)
+        steps = len(g._steps)
+        changes = g.time.prune(3, dry_run=True)
+        assert repr(changes) == "dry run of prune before 3: 1 deleted, 1 node updated"
+        assert state(g) == before and len(g._steps) == steps
+        assert "pruned" not in repr(g.time)
+        g.time.prune(3)
+        assert state(g) != before
+        assert g._steps[-1].method == "prune"
+        assert g._steps[-1].delta.edges_removed == [("b", "c")]
+        g.time.revert_last()
+        assert state(g) == before
+        assert g.get_selected_node_ids() == [1]
+        assert "pruned" not in repr(g.time)
+        assert g._steps[-1].delta.edges_added == [("b", "c")]
+
+    def test_revert_puts_nodes_back(self):
+        g = ec.Graph()
+        g.time.sync(table([("a", "b"), ("c", "d"), ("d", "a")]), 1, nodes=nodes("a", "b", "c", "d"))
+        g.time.sync(table([("a", "b")]), 2, nodes=nodes("a", "b", "d"), max_ended=None)
+        before = state(g)
+        neighbors = {n: sorted(g.get_neighbors(n)) for n in g.get_node_ids()}
+        assert g.time.prune(3).nodes_deleted == [3]
+        assert g._steps[-1].delta.nodes_removed == ["c"]
+        g.time.revert_last()
+        assert state(g) == before
+        assert {n: sorted(g.get_neighbors(n)) for n in g.get_node_ids()} == neighbors
+        assert g.get_id_from_label("c") == 3
+
+    def test_the_latest_prune_is_shown(self):
+        g = spans_graph([("a", "b", 1, 2)])
+        g.time.prune(5)
+        g.time.prune(3)
+        assert "  pruned: before 5" in repr(g.time)
+        g.time.revert_last()
+        assert "  pruned: before 5" in repr(g.time)
+
+    def test_checks(self):
+        with pytest.raises(ValueError, match="no time is set"):
+            ec.Graph(edges_df=table([("a", "b")])).time.prune(1)
+        g = spans_graph([("a", "b", 1, 2)])
+        with pytest.raises(TypeError, match="drop_isolated="):
+            g.time.prune(1, drop_isolated=1)
+        with pytest.raises(TypeError, match="dry_run="):
+            g.time.prune(1, dry_run=None)
+
+
+@st.composite
+def prune_cases(draw):
+    """A graph of spans or events on four nodes, as rows, and a time to prune before."""
+    events = draw(st.booleans())
+    rows = []
+    for _ in range(draw(st.integers(0, 10))):
+        s, t = draw(st.sampled_from("abcd")), draw(st.sampled_from("abcd"))
+        if draw(st.integers(0, 5)) == 0:
+            rows.append((s, t, None, None))
+            continue
+        start = draw(st.integers(0, 8))
+        if events:
+            end = start
+        else:
+            end = draw(st.one_of(st.none(), st.integers(start + 1, 10)))
+        rows.append((s, t, start, end))
+    return events, rows, draw(st.integers(0, 10)), draw(st.booleans())
+
+
+@given(prune_cases())
+@settings(max_examples=200, deadline=None)
+def test_a_prune_keeps_the_graph_from_its_time_on(case):
+    events, rows, before, drop_isolated = case
+    assume(any(start is not None for *_, start, _ in rows))
+
+    def make(rows):
+        g = spans_graph(rows)
+        return g.set_time("s") if events else g
+
+    g, pruned = make(rows), make(rows)
+    pruned.time.prune(before, drop_isolated=drop_isolated)
+
+    def seen(view):
+        return edge_rows(view)
+
+    for t in range(before, 12):
+        assert seen(g.time.at(t)) == seen(pruned.time.at(t))
+        assert seen(g.time.window(t, 12)) == seen(pruned.time.window(t, 12))
+    for label in pruned.get_node_df()["label"].to_list():
+        assert g.time.earliest_arrival(label, start=before).rows() == (
+            pruned.time.earliest_arrival(label, start=before).rows()
+        )
+    # And reverted, it's as it was
+    kept = state(g)
+    g.time.prune(before, drop_isolated=drop_isolated)
+    g.time.revert_last()
+    assert state(g) == kept

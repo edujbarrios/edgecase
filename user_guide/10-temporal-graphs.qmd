@@ -368,6 +368,36 @@ To be in Dunmore by 9:05 with five minutes for each change, Ashby has to be left
 rail.time.latest_departure("Dunmore", deadline="2024-05-06T09:05", min_wait="5m")
 ```
 
+### Edges present at every time
+
+Some edges have no time of their own but are there all along: a family tie among jobs, a road
+among timetabled trips. An edge with no time is outside time by default, so no view or journey
+includes it, and `set_time()` warns about it. `untimed="always"` makes such edges present at
+every time instead. Suppose Ann and Ed are siblings, and the practice passes between them too:
+
+```{python}
+siblings = pl.DataFrame([("Ann", "Ed", None, None)], schema=jobs.schema, orient="row")
+kin = ec.Graph.from_events(
+    pl.concat([jobs, siblings]), source="person", target="company", time="start", end="end",
+    directed=False, end_inclusive=True, open_end=dt.date(9999, 12, 31), untimed="always",
+)
+kin.time.earliest_arrival("Ann")
+```
+
+Through Ed, the practice reaches Core when Ed joins it in 2016, and Di at Core in 2019, four
+years sooner than before. Ed's arrival is null: the tie can be crossed at any moment, and with
+no `start=`, the journey starts at no particular time. With `start=`, it's crossed then:
+
+```{python}
+kin.time.path("Ann", "Di", start="2017-01-01")
+```
+
+Views include the tie at every time, even before anyone had a job:
+
+```{python}
+kin.time.at("2014-06-01").get_edge_df(labels=True)
+```
+
 ## Node lifetimes
 
 Nodes can have times as well. A paper exists from the year it's published, a company from its
@@ -677,6 +707,81 @@ rebuilt = ec.Graph.from_snapshots(exports, at="month", **columns)
 rebuilt.get_edge_df(labels=True).equals(org.get_edge_df(labels=True))
 ```
 
+### Keeping the history short
+
+A graph kept in step for years keeps every version of every edge, though a dashboard may only look
+at the last quarter. [`prune()`](../reference/temporal.TimeAccessor.qmd#prune) deletes the history
+before a time: the events before it, the spans over by then, and the nodes whose lifetimes ended,
+with their edges. A node that left and came back starts again from its return, and spans still
+current at the time are kept whole, so the graph from then on is just as it was. A dry run says
+what would go:
+
+```{python}
+team.time.prune(dt.date(2024, 3, 1), dry_run=True)
+```
+
+Cy's first spell, and the line to Raj that ended with it, are gone, and Cy starts from March:
+
+```{python}
+team.time.prune(dt.date(2024, 3, 1))
+team.time.node_lifetimes()
+```
+
+The time summary says the graph was pruned and from when, `drop_isolated=True` also removes the
+nodes the prune left without edges (unless they have lifetimes of their own), and `revert_last()`
+undoes a prune as it does a sync.
+
+## Building with a clock
+
+An application that builds a graph as things happen, such as a Shiny app reacting to messages or
+a consumer reading a queue, makes its changes one call at a time, rather than with tables of
+state. [`clock()`](../reference/temporal.TimeAccessor.qmd#clock) gives the graph a current time,
+and the changes made under it are stamped with it: `add_node()`, `add_nodes()`, `add_edge()`, and
+`add_edges()` start lifetimes and spans at the clock's time, and `end_edges()` and `end_nodes()`
+end them then. A graph without time is given spans from `valid_from` to `valid_to`. Here a
+service map is built over a morning, with a version of an edge kept for each change of its
+`status`:
+
+```{python}
+services = ec.Graph(directed=True).time.clock(dt.datetime(2024, 6, 1, 9), track="status")
+services.add_edges(
+    [("web", "api"), ("api", "db"), ("api", "cache")], auto_create_nodes=True, status="ok"
+)
+
+services.time.clock(dt.datetime(2024, 6, 1, 9, 30))
+services.set_edge_attrs("status", "slow", edge_ids=services.find_edge_ids("api", "cache"))
+
+services.time.clock(dt.datetime(2024, 6, 1, 10))
+services.time.end_nodes("cache", end_edges=True)
+services.add_edge("api", "search", auto_create_nodes=True, status="ok")
+services.get_edge_df(labels=True)
+```
+
+The change to the cache's `status` ended its edge and started a new version, and retiring the
+cache ended that version. The views and journeys see the history as they would one loaded from a
+log, and the step log keeps the time of each call:
+
+```{python}
+services.print_steps()
+```
+
+The clock only moves forward, and a node that ended and is added again comes back, with a gap in
+its lifetime. Since a delete would erase the past, the deletes raise while the graph keeps its
+history, and point to the ending that keeps it:
+
+```{python}
+try:
+    services.delete_edge("web", "api")
+except ValueError as error:
+    print(error)
+```
+
+With `history=False`, the deletes work and nothing makes versions; `record_as=` also writes the
+clock's time to an attribute of each node and edge a call changes. In an application,
+`clock("now")` or a function, such as one giving the time of the message being handled, sets the
+time of each call as it's made, and `clock(None)` stops the clock. Times given to a call are kept,
+so a message that says when it happened can still say so. Views and new graphs have no clock.
+
 ## Time and the rest of EdgeCase
 
 The time configuration stays with the graph through the methods that build new graphs from its
@@ -684,8 +789,9 @@ edges: views, subsets such as `subgraph()` and `k_core()`, copies such as `rever
 `to_undirected()`, and merges such as `contract_nodes()`. Edges that such a method makes up, such as
 those of `transitive_closure()`, have no time, and graphs of new edges, such as `line_graph()`, have
 no time configuration. An edge with no time stays in the graph, and static methods see it, but no
-window, view, or journey includes it; [`untimed()`](../reference/temporal.TimeAccessor.qmd#untimed)
-lists them. `set_time(None)` makes the graph static again, leaving the attributes as they are.
+window, view, or journey includes it, unless `set_time()` was given `untimed="always"`;
+[`untimed()`](../reference/temporal.TimeAccessor.qmd#untimed) lists them. `set_time(None)` makes
+the graph static again, leaving the attributes as they are.
 
 The times are ordinary attributes too, so the static methods, the edge table, and Cypher queries
 read them as any other. This finds the messages of the second week:
@@ -705,6 +811,7 @@ chat.match(
 | Give an existing graph time | `set_time("attribute")`, with `end=` for spans |
 | Spans crossed at any moment, or end to end | `span="presence"` (the default) or `span="transit"` |
 | Inclusive ends and placeholder ends | `end_inclusive=True`, `open_end=dt.date(9999, 12, 31)` |
+| Edges with no time, present at every time | `untimed="always"` |
 | The graph over a period, up to a time, at a time | `g.time.window()`, `until()`, `at()` |
 | A metric over time | `g.time.windows(every=, period=, cumulative=).metrics(...)` |
 | How early each node can be reached | `g.time.earliest_arrival(source)` |
@@ -721,3 +828,6 @@ chat.match(
 | Guard against truncated tables, and undo | `max_ended=`, `dry_run=True`, `g.time.revert_last()` |
 | Apply a feed of inserts, updates, and deletes | `apply_changes(feed)`, `apply_node_changes()` |
 | Build a history from archived snapshots | `from_snapshots(data, at=)`, `from_sequence()` |
+| Delete the history before a time | `g.time.prune(before)` |
+| Stamp changes with the current time | `g.time.clock(t, track=)`, then `add_edge()` and others |
+| End edges and nodes under a clock | `g.time.end_edges(ids)`, `end_nodes(labels)` |

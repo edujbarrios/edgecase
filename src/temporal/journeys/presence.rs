@@ -19,8 +19,9 @@
 //! time changes, so a journey still going then can wait as little as it may at each node, and
 //! takes no more hops than there are nodes: the searches forward stop at `horizon()`, by which
 //! every node is reached that ever will be, by its fewest hops and by its fastest journey.
-//! Searching backward needs no such bound, as each departure is at or after the start of the edge
-//! it takes.
+//! Searching backward, an untimed edge (under `untimed="always"`) is present back through all
+//! time, and before the first such key, a journey can wait the least it may at each node just
+//! the same: the searches backward stop at `floor()`.
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
@@ -200,6 +201,34 @@ fn horizon(net: &Net, limits: Limits) -> i128 {
     until.min(limits.deadline)
 }
 
+/// The earliest departure a search backward needs (at least the start): before `first`, the
+/// first key at which an edge, a node's life or the journeys start or stop, a journey can wait
+/// the least it may at each node, and leave each node there is in fewer hops than there are nodes
+fn floor(net: &Net, limits: Limits) -> i128 {
+    let first = net
+        .hops
+        .iter()
+        .flat_map(|hop| [hop.lo, hop.hi])
+        .chain(net.life.iter().flat_map(|&(born, died)| [born, died]))
+        .chain([limits.start, limits.deadline])
+        .filter(|&t| t != NEG && t != INF)
+        .min();
+    let Some(first) = first else {
+        return limits.start;
+    };
+    let from = match limits.gap {
+        Gap::Int { min, .. } => {
+            let others = net.ids.len().saturating_sub(1) as i128;
+            first
+                .saturating_sub(min.max(1))
+                .saturating_sub(min.saturating_mul(others))
+        }
+        // Waits that let a journey leave as it arrives (see `takes()`)
+        Gap::Float { .. } => first.saturating_sub(1),
+    };
+    from.max(limits.start)
+}
+
 /// What a search over pieces finds: the pieces it settles, and the first at each node, or `NONE`
 pub(super) struct Spans {
     pieces: Vec<Piece>,
@@ -365,6 +394,7 @@ pub(super) fn forward(
 /// The latest departure from each node to `root`, or with `stop`, until that node is reached
 pub(super) fn backward(net: &Net, limits: Limits, root: u32, stop: Option<u32>) -> Spans {
     let gap = limits.gap;
+    let from = floor(net, limits);
     let n = net.ids.len();
     let mut spans = Spans::new(n, gap, false);
     let mut covers: Vec<Cover> = (0..n).map(|_| Cover::default()).collect();
@@ -383,7 +413,7 @@ pub(super) fn backward(net: &Net, limits: Limits, root: u32, stop: Option<u32>) 
                 continue;
             }
             let life = net.life[hop.tail as usize];
-            let x = hop.lo.max(lo).max(life.0).max(limits.start);
+            let x = hop.lo.max(lo).max(life.0).max(from);
             let y = hop.hi.min(hi).min(life.1);
             if x <= y {
                 let node = hop.tail;

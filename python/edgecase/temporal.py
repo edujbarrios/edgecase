@@ -43,6 +43,7 @@ _NODES = ("existing", "active", "all")
 _OBJECTIVES = ("earliest", "latest", "fastest", "fewest_hops")
 _DERIVES = ("source", "target", "later")
 _VIOLATIONS = ("allow", "raise")
+_UNTIMED = ("never", "always")
 _NODE_START_DEFAULTS = ("unknown", "beginning")
 
 # Polars duration units: the fixed ones as lengths of time, and the calendar ones in months
@@ -83,6 +84,7 @@ class TimeConfig:
     node_start_default: str = "unknown"
     end_inclusive: Any = False
     open_end: Any = None
+    untimed: str = "never"
 
 
 # --- Reading times ----------------------------------------------------------------------------
@@ -143,6 +145,7 @@ class _Times:
             config["node_start_default"],
             _inclusive_setting(config["end_inclusive"]),
             config["open_end"],
+            config["untimed"],
         )
         self.order = order
         kind = config["kind"]
@@ -515,6 +518,7 @@ def set_time(
     order=None,
     end_inclusive=None,
     open_end=None,
+    untimed: str = "never",
     warn_open: bool = True,
     require_timed: bool = True,
 ) -> "Graph":
@@ -535,7 +539,7 @@ def set_time(
             start = node_time
     if start is None:
         given = (end, node_time, node_end, order, end_inclusive, open_end)
-        if any(value is not None for value in given):
+        if any(value is not None for value in given) or untimed != "never":
             raise ValueError("set_time() needs start=, the attribute that holds the edges' time")
         graph._graph._clear_time()
         return graph
@@ -561,13 +565,15 @@ def set_time(
         raise ValueError("node_start_default='beginning' needs node_time=")
     if violations not in _VIOLATIONS:
         raise ValueError(f"violations= must be 'allow' or 'raise', not {violations!r}")
+    if untimed not in _UNTIMED:
+        raise ValueError(f"untimed= must be 'never' or 'always', not {untimed!r}")
     if order is not None:
         order = _stages(order)
     end_length = _end_length(end_inclusive)
     if (end_inclusive is not None or open_end is not None) and end is None and node_end is None:
         setting = "end_inclusive=" if end_inclusive is not None else "open_end="
         raise ValueError(f"{setting} needs end= or node_end=, the attributes that hold the ends")
-    untimed, n_with_end, n_declared, n_violations, notes = graph._graph._set_time(
+    untimed_ids, n_with_end, n_declared, n_violations, notes = graph._graph._set_time(
         start,
         end,
         transit=span == "transit",
@@ -580,6 +586,7 @@ def set_time(
         end_inclusive=end_inclusive if isinstance(end_inclusive, bool) else None,
         end_length=end_length,
         open_end=open_end,
+        untimed_always=untimed == "always",
         require_timed=require_timed,
     )
     if end is not None and n_with_end == 0 and warn_open:
@@ -587,8 +594,8 @@ def set_time(
             f"no edge has the attribute {end!r}, so every span is open",
             stacklevel=user_stacklevel(),
         )
-    if untimed:
-        n = len(untimed)
+    if untimed_ids and untimed == "never":
+        n = len(untimed_ids)
         one = n == 1
         if edge_time_from is None:
             why = f"{'has' if one else 'have'} no {start!r}"
@@ -603,7 +610,8 @@ def set_time(
             why = f"{'is' if one else 'are'} untimed, since {whose} no {node_time!r},"
         warnings.warn(
             f"{n} edge{'' if one else 's'} {why} and {'is' if one else 'are'} left out of every "
-            "view and journey (g.time.untimed() lists them)",
+            "view and journey (g.time.untimed() lists them; untimed='always' keeps them in "
+            "every one)",
             stacklevel=user_stacklevel(),
         )
     if node_time is not None and n_declared == 0:
@@ -694,11 +702,14 @@ def _column_kind(dtype) -> tuple[Optional[str], Any]:
     return None, None
 
 
-def _between_filter(schema, time: str, end: Optional[str], lo, hi, end_inclusive, open_end):
+def _between_filter(
+    schema, time: str, end: Optional[str], lo, hi, end_inclusive, open_end, untimed: str
+):
     """
     A filter that keeps at least the events of a window `[lo, hi]` (either `None` for no
     bound) and drops most of the others, so that a large file isn't read whole, or `None` when
-    the time column's type doesn't allow one. The exact window is applied afterwards.
+    the time column's type doesn't allow one. The exact window is applied afterwards, and with
+    `untimed="always"`, the events with no time are in every window.
     """
     dtype = schema[time]
     kind, tzinfo = _column_kind(dtype)
@@ -723,6 +734,10 @@ def _between_filter(schema, time: str, end: Optional[str], lo, hi, end_inclusive
             length = _end_length(end_inclusive)
             low = lo if length is None else lo - dt.timedelta(microseconds=length)
             conditions.append(pl.col(end).is_null() | (pl.col(end) >= literal(low)))
+    if untimed == "always":
+        if len(conditions) == 1:
+            return None
+        return pl.col(time).is_null() | pl.all_horizontal(conditions[1:])
     return pl.all_horizontal(conditions)
 
 
@@ -766,6 +781,7 @@ def from_events(
     violations: str = "allow",
     end_inclusive=None,
     open_end=None,
+    untimed: str = "never",
     graph_name: Optional[str] = None,
     nodes=None,
     node_key: str = "label",
@@ -807,7 +823,7 @@ def from_events(
         if len(between) != 2:
             raise ValueError("between= must be a (start, end) pair, with None for no bound")
         window = tuple(between)
-        condition = _between_filter(schema, time, end, *window, end_inclusive, open_end)
+        condition = _between_filter(schema, time, end, *window, end_inclusive, open_end, untimed)
         if condition is not None:
             frame = frame.filter(condition)
     if isinstance(frame, pl.LazyFrame):
@@ -853,6 +869,7 @@ def from_events(
             order=order,
             end_inclusive=end_inclusive,
             open_end=open_end,
+            untimed=untimed,
             warn_open=False,
         )
         return graph, mark
@@ -1000,8 +1017,8 @@ def _stages(order) -> list[str]:
 
 class Changes:
     """
-    What a sync, a change feed or an ending changed: the IDs of the edges and nodes it touched,
-    by what happened to them.
+    What a sync, a change feed, an ending or a prune changed: the IDs of the edges and nodes it
+    touched, by what happened to them.
 
     Printing it gives a one-line summary, such as `sync at 2024-02-01: 120 started, 14 ended,
     9 changed`. Edge IDs are those the edges have after the change (for a dry run, those they
@@ -1021,8 +1038,8 @@ class Changes:
         The edges given new values in place: values that aren't tracked, or any values of an
         edge that started at the time of the change.
     deleted
-        The edges removed, since they would have ended at their start (they started at the time
-        of the change).
+        The edges removed: by a sync or a change feed, those that would have ended at their start
+        (they started at the time of the change), and by a prune, those over before its time.
     nodes_added
         The nodes added.
     nodes_returned
@@ -1030,7 +1047,9 @@ class Changes:
     nodes_ended
         The nodes ended.
     nodes_updated
-        The nodes given new values in place.
+        The nodes given new values in place (by a prune, a later start).
+    nodes_deleted
+        The nodes a prune removed.
     violations
         The number of edges the change put outside the lifetime of an end (see
         `g.time.violations()`).
@@ -1073,6 +1092,7 @@ class Changes:
         "nodes_returned",
         "nodes_ended",
         "nodes_updated",
+        "nodes_deleted",
         "violations",
     )
 
@@ -1090,6 +1110,7 @@ class Changes:
         self.nodes_returned: list[int] = []
         self.nodes_ended: list[int] = []
         self.nodes_updated: list[int] = []
+        self.nodes_deleted: list[int] = []
         self.violations = 0
 
     def __bool__(self) -> bool:
@@ -1101,7 +1122,7 @@ class Changes:
             n = len(getattr(self, name))
             if n:
                 parts.append(f"{n} {name}")
-        for name in ("added", "returned", "ended", "updated"):
+        for name in ("added", "returned", "ended", "updated", "deleted"):
             n = len(getattr(self, f"nodes_{name}"))
             if n:
                 parts.append(f"{n} node{'s' if n != 1 else ''} {name}")
@@ -1111,7 +1132,9 @@ class Changes:
         return parts
 
     def __repr__(self) -> str:
-        if self.since is not None and self.since != self.at:
+        if self.method == "prune":
+            head = f"prune before {_shown(self.at)}"
+        elif self.since is not None and self.since != self.at:
             head = f"{self.method} from {_shown(self.since)} to {_shown(self.at)}"
         elif self.at is not None:
             head = f"{self.method} at {_shown(self.at)}"
@@ -1180,7 +1203,13 @@ class TimeAccessor:
         return _Times(self._g, config)
 
     def __repr__(self) -> str:
+        clock = self._g._clock
         if self._g._graph._time_config() is None:
+            if clock is not None:
+                return (
+                    f"<TimeAccessor: no time is set yet; the clock ({clock.describe()}) sets it "
+                    "with the first change>"
+                )
             return f"<TimeAccessor: {NO_TIME}>"
         times = self._times()
         config = times.config
@@ -1228,6 +1257,8 @@ class TimeAccessor:
         if n_open:
             timed += f" ({n_open} open)"
         counts = f"  counts: {timed}, {len(times.untimed)} untimed"
+        if config.untimed == "always":
+            counts += " (always present)"
         if config.node_time is not None:
             n = len(self._g._graph._time_violations())
             counts += f", {n} violation{'s' if n != 1 else ''}"
@@ -1237,6 +1268,10 @@ class TimeAccessor:
             from edgecase._sync import _syncs_shown
 
             lines.append(f"  syncs:  {_syncs_shown(state.times)}")
+        if state is not None and state.pruned is not None:
+            lines.append(f"  pruned: before {_shown(state.pruned[1])}")
+        if clock is not None:
+            lines.append(f"  clock:  {clock.describe()}")
         if config.node_time is not None:
             lifetimes, _, _, declared = self._g._graph._node_lifetimes()
             node_what = repr(config.node_time)
@@ -1257,7 +1292,8 @@ class TimeAccessor:
         The IDs of the edges that have no time.
 
         An edge whose start attribute is missing or null is untimed: it stays in the graph, and
-        static methods see it, but no window, view or journey includes it.
+        static methods see it, but no window, view or journey includes it, unless
+        `set_time(untimed="always")` has it present at every time.
 
         Returns
         -------
@@ -1620,6 +1656,9 @@ class TimeAccessor:
         undirected graph, an edge can be crossed either way. Over stages, a transit span arrives
         at its last stage, waits are counted in stages, so `max_wait=0` keeps the journey
         within one stage, and time ends at the last stage, so an open span lasts until then.
+        With `set_time(untimed="always")`, an untimed edge can be crossed at any time, as a
+        presence span over all of time, so with no `start=`, a node reached by untimed edges
+        alone has a null arrival: it's reached from the beginning.
 
         Parameters
         ----------
@@ -1660,8 +1699,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans with float times and `strict=True` or a
-            `min_wait=`, which journeys don't support yet.
+            With `max_wait=` over presence spans (or untimed edges, under `untimed="always"`)
+            with float times and `strict=True` or a `min_wait=`, or over transit spans and
+            untimed edges, which journeys don't support yet.
 
         See Also
         --------
@@ -1753,8 +1793,9 @@ class TimeAccessor:
             A row for each node that can reach the target (the target first), latest departure
             first: `id`, `label`, `departure` (the latest possible; for the target, `deadline`),
             `hops` and `via` (the ID of the journey's first edge; null for the target). A
-            departure is null when there's no latest one (a presence span that's still open,
-            with no deadline, though over stages it's the last stage). A presence span `[s, e)`
+            departure is null when there's no latest one (a presence span that's still open, or
+            an untimed edge under `untimed="always"`, with no deadline, though over stages it's
+            the last stage). A presence span `[s, e)`
             can be left at most at the last time before `e`: `e - 1` for integers and dates, a
             microsecond before for datetimes and durations, and the float just below `e` (say,
             `2.4999999999999996` for `2.5`); with `end_inclusive=`, at `e`. Nodes that can't
@@ -1769,8 +1810,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`.
         NotImplementedError
-            With `max_wait=` over presence spans with float times and `strict=True` or a
-            `min_wait=`, which journeys don't support yet.
+            With `max_wait=` over presence spans (or untimed edges, under `untimed="always"`)
+            with float times and `strict=True` or a `min_wait=`, or over transit spans and
+            untimed edges, which journeys don't support yet.
 
         See Also
         --------
@@ -1863,8 +1905,9 @@ class TimeAccessor:
         ValueError
             If `deadline=` is before `start=`, or `objective="fastest"` over stages.
         NotImplementedError
-            With `max_wait=` or `objective="fastest"` over presence spans with float times and
-            `strict=True` or a `min_wait=`, which journeys don't support yet.
+            With `max_wait=` or `objective="fastest"` over presence spans (or untimed edges,
+            under `untimed="always"`) with float times and `strict=True` or a `min_wait=`, or
+            over transit spans and untimed edges, which journeys don't support yet.
 
         Examples
         --------
@@ -2275,13 +2318,13 @@ class TimeAccessor:
 
     def revert_last(self) -> "Graph":
         """
-        Undo the last sync, change feed or ending.
+        Undo the last sync, change feed, ending or prune.
 
-        `time.sync()`, `time.apply_changes()`, their node counterparts and `time.end_edges()`
-        and `time.end_nodes()` keep what they changed, so the last of them can be undone: its
-        new edges and nodes are removed, the edges it removed come back with their IDs, and
-        the attributes it changed (and the graph's time configuration, if it set one) are as
-        they were. It's recorded as a step of its own.
+        `time.sync()`, `time.apply_changes()`, their node counterparts, `time.end_edges()`,
+        `time.end_nodes()` and `time.prune()` keep what they changed, so the last of them can
+        be undone: its new edges and nodes are removed, the edges and nodes it removed come
+        back with their IDs, and the attributes it changed (and the graph's time configuration,
+        if it set one) are as they were. It's recorded as a step of its own.
 
         Only the last change can be undone, and only while nothing else has changed the graph
         since.
@@ -2549,7 +2592,113 @@ class TimeAccessor:
             dry_run=dry_run,
         )
 
-    def end_edges(self, edges: Union[int, Sequence[int]], at: Any) -> Changes:
+    def clock(
+        self,
+        t: Any,
+        history: Optional[bool] = None,
+        track: Optional[Union[str, Sequence[str]]] = None,
+        record_as: Optional[str] = None,
+    ) -> "Graph":
+        """
+        Set the graph's clock, a current time that the changes made under it are stamped with.
+
+        An application that builds a graph as data comes in (a Shiny app, a notebook following
+        a feed) knows when each change happens but has no table of changes to hand over. Under
+        a clock, `add_node()` and `add_nodes()` start the nodes' lifetimes at the clock's time
+        (a node that ended and is added again comes back, with a gap), `add_edge()` and
+        `add_edges()` open spans then (or record events, on a graph of events), and
+        `time.end_edges()` and `time.end_nodes()` end them then, so the graph keeps its history
+        as `time.sync()` does. A call given its own time (the start attribute, as `ts=...`)
+        keeps it. The clock stays where it's set until it's set again, and it only moves
+        forward.
+
+        On a graph without time, the first change under the clock gives it time, as spans with
+        `valid_from` and `valid_to` (lifetimes too, with nodes); a string is then read as an ISO
+        date or datetime.
+
+        With history kept (the default), the deletes (`delete_node()`, `delete_edge()` and the
+        others) raise, since they would erase the graph's past; end the nodes or edges instead.
+        On a graph of events, edges can still be deleted, since an event has nothing to end.
+        `set_edge_attrs()` of an attribute in `track=` ends each current edge whose value
+        changes and starts a new version, with a new ID, as a sync does; other attributes are
+        edited in place.
+
+        Each call's step in the log keeps the clock's time (see `print_steps()`), and the
+        graph's summary (`g.time`) shows the clock. Views and new graphs made from the graph
+        don't have its clock.
+
+        Parameters
+        ----------
+        t
+            The time: a value of the graph's times (or a string it reads), `"now"` (the time
+            when each call is made, in the graph's time zone, for a graph of datetimes or
+            dates), a function that gives the time for each call, or `None` to stop the clock.
+        history
+            Whether the graph keeps its history: with `False`, deletes delete and attributes
+            are edited in place. Default is `True`, or the clock's setting.
+        track
+            The attributes whose changes by `set_edge_attrs()` start new versions of the
+            edges. Default is none, or the clock's setting.
+        record_as
+            An attribute to write the clock's time to on whatever each call adds or ends (as
+            when a change was learned of, while the calls give their own times). Default is
+            none, or the clock's setting.
+
+        Returns
+        -------
+        Graph
+            The graph, for chaining.
+
+        Raises
+        ------
+        ValueError
+            If the time is before the clock's, the graph has edges but no time, its spans are
+            trips (`span='transit'`), or `track=` is given with `history=False`.
+
+        Examples
+        --------
+        A graph built under a clock: three nodes and two links on 1 March, then, on the 4th,
+        the A to B link ends and A links to C:
+
+        ```{python}
+        import edgecase as ec
+
+        g = (
+            ec.Graph(directed=True)
+            .time.clock("2024-03-01")
+            .add_nodes(["A", "B", "C"])
+            .add_edges([("A", "B"), ("B", "C")])
+            .time.clock("2024-03-04")
+        )
+        g.time.end_edges(1)
+        g.add_edge("A", "C")
+        g.get_edge_df(labels=True)
+        ```
+
+        The graph keeps the links of 2 March, and each step its time:
+
+        ```{python}
+        g.time.at("2024-03-02").get_edge_df(labels=True)
+        ```
+
+        ```{python}
+        g.print_steps()
+        ```
+
+        A tracked attribute keeps its history too: B to C's status changes on the 6th, and the
+        link of before stays as it was:
+
+        ```{python}
+        g.time.clock("2024-03-06", track="status")
+        g.set_edge_attrs("status", "slow", edge_ids=[2])
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase._clock import set_clock
+
+        return set_clock(self._g, t, history=history, track=track, record_as=record_as)
+
+    def end_edges(self, edges: Union[int, Sequence[int]], at: Any = None) -> Changes:
         """
         End open edges at a time.
 
@@ -2562,7 +2711,8 @@ class TimeAccessor:
         edges
             An edge ID, or a list of them.
         at
-            The time they end.
+            The time they end. Under a clock (`time.clock()`), it's the clock's time by
+            default; otherwise it must be given.
 
         Returns
         -------
@@ -2574,6 +2724,8 @@ class TimeAccessor:
         ValueError
             If the graph has no time, or an edge is untimed, has ended or starts at or after
             `at`.
+        TypeError
+            If `at` isn't given and the graph has no clock.
         KeyError
             If an edge doesn't exist.
 
@@ -2591,10 +2743,30 @@ class TimeAccessor:
         """
         from edgecase import _sync
 
-        return _sync.end_edges(self._g, edges, at)
+        return self._clocked(_sync.end_edges, "edges", edges, at)
+
+    def _clocked(self, end, what: str, items, at, **settings) -> Changes:
+        """`end()` of `items` at `at`, which under a clock defaults to its time (and the clock's
+        `record_as=` attribute is written)."""
+        graph = self._g
+        if graph._clock is None:
+            if at is None:
+                raise TypeError(
+                    f"end_{what}() needs at=, the time the {what} end, since the graph has no "
+                    "clock (time.clock()) to end them at its time"
+                )
+            return end(graph, items, at, **settings)
+        from edgecase._clock import stamping
+
+        with stamping(graph) as stamp:
+            stamped = None if stamp.record_as is None else (stamp.record_as, stamp.value)
+            return end(graph, items, stamp.value if at is None else at, stamp=stamped, **settings)
 
     def end_nodes(
-        self, nodes: Union[int, str, Sequence[Union[int, str]]], at: Any, end_edges: bool = False
+        self,
+        nodes: Union[int, str, Sequence[Union[int, str]]],
+        at: Any = None,
+        end_edges: bool = False,
     ) -> Changes:
         """
         End nodes at a time.
@@ -2609,7 +2781,8 @@ class TimeAccessor:
         nodes
             A node (ID or label), or a list of them.
         at
-            The time they end.
+            The time they end. Under a clock (`time.clock()`), it's the clock's time by
+            default; otherwise it must be given.
         end_edges
             Whether the nodes' open edges end with them. Default is `False`.
 
@@ -2622,6 +2795,8 @@ class TimeAccessor:
         ------
         ValueError
             If the graph has no time, or a node has ended or starts at or after `at`.
+        TypeError
+            If `at` isn't given and the graph has no clock.
         NodeNotFoundError
             If a node doesn't exist.
 
@@ -2638,7 +2813,74 @@ class TimeAccessor:
         """
         from edgecase import _sync
 
-        return _sync.end_nodes(self._g, nodes, at, end_edges=end_edges)
+        return self._clocked(_sync.end_nodes, "nodes", nodes, at, end_edges=end_edges)
+
+    def prune(self, before: Any, drop_isolated: bool = False, dry_run: bool = False) -> Changes:
+        """
+        Delete the history before a time.
+
+        A graph kept up to date, by syncs, change feeds or a clock, keeps its whole history;
+        pruning keeps what's needed from a time on. Removed are the events before `before` and
+        the spans that ended at or before it (a span still open, or ending after it, stays
+        whole), the nodes whose lifetimes ended by then, with their edges, and, for a node that
+        left and came back, the spans of its lifetime before then (it starts again when it last
+        came back). Untimed edges stay. So from `before` on, the graph has the edges and the
+        lifetimes it had, and views, windows and journeys from then are as they were (but a
+        start inferred from a node's first edge is now inferred from its first edge left).
+
+        The time is kept, and the graph's summary (`g.time`) shows it. `time.revert_last()`
+        undoes a prune.
+
+        Parameters
+        ----------
+        before
+            The time from which the history is kept.
+        drop_isolated
+            Whether the nodes left with no edges by the prune, and with no lifetime of their
+            own, are removed too. Default is `False`.
+        dry_run
+            Whether to only say what the prune would remove, leaving the graph as it is.
+            Default is `False`.
+
+        Returns
+        -------
+        Changes
+            The edges and nodes removed (`deleted` and `nodes_deleted`) and the nodes given a
+            later start (`nodes_updated`).
+
+        Raises
+        ------
+        ValueError
+            If the graph has no time.
+
+        Examples
+        --------
+        Calls on four days, of which a dry run says what pruning before the 3rd would take:
+
+        ```{python}
+        import datetime as dt
+        import polars as pl
+        import edgecase as ec
+
+        calls = pl.DataFrame({
+            "source": ["A", "B", "B", "C"],
+            "target": ["B", "C", "D", "D"],
+            "day": [dt.date(2024, 1, d) for d in (1, 2, 3, 4)],
+        })
+        g = ec.Graph(edges_df=calls, directed=True).set_time("day")
+        g.time.prune(dt.date(2024, 1, 3), dry_run=True)
+        ```
+
+        Pruned, the graph keeps the calls from the 3rd on, and A, with no calls left, goes too:
+
+        ```{python}
+        g.time.prune(dt.date(2024, 1, 3), drop_isolated=True)
+        g.get_edge_df(labels=True)
+        ```
+        """
+        from edgecase import _sync
+
+        return _sync.prune(self._g, before, drop_isolated=drop_isolated, dry_run=dry_run)
 
     def node_lifetimes(self) -> pl.DataFrame:
         """

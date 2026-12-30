@@ -629,3 +629,180 @@ class TestLifetimes:
         frame = g.time.latest_departure("C")
         assert rows(frame, "label", "departure", "via") == [("C", None, None), ("B", 6, 2)]
         assert g.time.latest_departure("C", respect_nodes=False)["departure"][1] == 9
+
+
+# --- Untimed edges present at every time -----------------------------------------------------
+
+# A time before any of the cases', at which a span stands in for an untimed edge
+_BEFORE = -1000
+
+
+@st.composite
+def untimed_cases(draw):
+    case = draw(cases())
+    n, edges, starts, span, lengths, born, died, opts = case
+    if span == "transit":
+        span = "presence"
+        lengths = [max(d, 1) for d in lengths]
+    untimed = draw(st.lists(st.booleans(), min_size=len(edges), max_size=len(edges)))
+    return n, edges, starts, span, lengths, born, died, opts, untimed
+
+
+def untimed_graphs(case):
+    """The graph with some edges untimed and `untimed="always"`, and the same graph with
+    those edges as spans from long before the cases' times on."""
+    n, edges, starts, span, lengths, born, died, opts, untimed = case
+    nodes = {"id": [f"n{i}" for i in range(n)]}
+    if born is not None:
+        nodes.update(born=born, died=died)
+    if all(untimed):
+        # set_time() needs a timed edge to read the kind of times from
+        return None
+    ends = starts if lengths is None else [s + d for s, d in zip(starts, lengths)]
+    graphs = []
+    for always in (True, False):
+        columns = {
+            "source": [f"n{a}" for a, _ in edges],
+            "target": [f"n{b}" for _, b in edges],
+            "t": [None if u else s for s, u in zip(starts, untimed)]
+            if always
+            else [_BEFORE if u else s for s, u in zip(starts, untimed)],
+            "end": [None if u else e for e, u in zip(ends, untimed)],
+        }
+        g = ec.Graph(
+            nodes_df=pl.DataFrame(nodes, schema_overrides={"born": pl.Int64, "died": pl.Int64}),
+            edges_df=pl.DataFrame(columns, schema_overrides={"t": pl.Int64, "end": pl.Int64}),
+            directed=opts["directed"],
+        )
+        options = {"end": "end"}
+        if born is not None:
+            options.update(node_time="born", node_end="died")
+        if always:
+            options["untimed"] = "always"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g.set_time("t", **options)
+        graphs.append(g)
+    return graphs
+
+
+def before_shown(frame):
+    """The frame with the times before the cases' as nulls: no particular time."""
+    exprs = []
+    for name in ("arrival", "departure"):
+        if name in frame.columns:
+            exprs.append(
+                pl.when(pl.col(name) < _BEFORE // 2).then(None).otherwise(pl.col(name)).alias(name)
+            )
+    return frame.with_columns(exprs)
+
+
+@settings(max_examples=300, deadline=None)
+@given(untimed_cases())
+def test_untimed_edges_are_spans_over_all_time(case):
+    graphs = untimed_graphs(case)
+    if graphs is None:
+        return
+    always, spans = graphs
+    opts = case[-2]
+    kwargs = options(opts)
+    # The spans would make the journeys non-strict by default, so strictness is given
+    kwargs["strict"] = bool(opts["strict"]) if opts["strict"] is not None else False
+    source, target = opts["source"], opts["target"]
+    assert always.time.untimed() == [i for i, u in zip(always.get_edge_df()["id"], case[-1]) if u]
+    for method, node in (("earliest_arrival", source), ("latest_departure", target)):
+        got = getattr(always.time, method)(node, **kwargs)
+        expected = before_shown(getattr(spans.time, method)(node, **kwargs))
+        assert got.equals(expected)
+    objectives = ["earliest", "latest", "fewest_hops"]
+    if opts["start"] is not None:
+        # From a start, the untimed edges are crossed at the times the spans are
+        objectives.append("fastest")
+    for objective in objectives:
+        got = always.time.path(source, target, objective=objective, **kwargs)
+        expected = before_shown(spans.time.path(source, target, objective=objective, **kwargs))
+        assert got.equals(expected), objective
+
+
+class TestUntimedAlways:
+    def ties(self, **options):
+        edges = pl.DataFrame(
+            {
+                "source": ["A", "B", "C"],
+                "target": ["B", "C", "D"],
+                "since": [2010, None, 2018],
+                "until": [2016, None, None],
+            }
+        )
+        g = ec.Graph(edges_df=edges)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return g.set_time("since", end="until", **options)
+
+    def test_journeys_cross_them_at_any_time(self):
+        g = self.ties(untimed="always")
+        frame = g.time.earliest_arrival("A")
+        assert rows(frame, "label", "arrival", "via") == [
+            ("A", None, None),
+            ("B", 2010, 1),
+            ("C", 2010, 2),
+            ("D", 2018, 3),
+        ]
+        # From B, C is reached at no particular time
+        assert rows(g.time.earliest_arrival("B"), "label", "arrival")[:2] == [
+            ("B", None),
+            ("C", None),
+        ]
+        assert rows(g.time.earliest_arrival("B", start=2000), "label", "arrival")[1] == (
+            "C",
+            2000,
+        )
+        frame = g.time.latest_departure("A")
+        assert rows(frame, "label", "departure") == [("A", None), ("B", 2015), ("C", 2015)]
+        assert rows(g.time.path("B", "D", objective="fastest"), "edge", "departure") == [
+            (2, 2018),
+            (3, 2018),
+        ]
+
+    def test_without_it_none_do(self):
+        g = self.ties()
+        assert g.time.earliest_arrival("A")["label"].to_list() == ["A", "B"]
+        assert g.time.path("B", "C").height == 0
+
+    def test_events(self):
+        g = graph(["A", "B", "C"], ["B", "C", "D"], t=[1, None, 3])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g.set_time("t", untimed="always")
+        # Events are strict, so the untimed edge is crossed just after 1
+        assert rows(g.time.path("A", "D"), "departure") == [(1,), (2,), (3,)]
+        assert g.time.path("A", "D", max_wait=1).height == 3
+        assert g.time.path("A", "D", max_wait=0, strict=False).height == 0
+        assert g.time.path("A", "D", objective="fastest")["departure"][0] == 1
+
+    def test_transit(self):
+        g = graph(["A", "B", "C"], ["B", "C", "D"], d=[1, None, 5], a=[2, None, 6])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g.set_time("d", end="a", span="transit", untimed="always")
+        assert rows(g.time.earliest_arrival("A"), "label", "arrival") == [
+            ("A", None),
+            ("B", 2),
+            ("C", 2),
+            ("D", 6),
+        ]
+        with pytest.raises(NotImplementedError, match="transit spans and untimed edges"):
+            g.time.earliest_arrival("A", max_wait=3)
+        with pytest.raises(NotImplementedError, match="transit spans and untimed edges"):
+            g.time.path("A", "D", objective="fastest")
+
+    def test_waiting_back_around_untimed_edges(self):
+        # Searching back from B, the untimed loop at A could be taken earlier and earlier
+        g = graph(["A", "A"], ["A", "B"], t=[None, 10])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            g.set_time("t", untimed="always")
+        frame = g.time.latest_departure("B", min_wait=2, max_wait=3)
+        assert rows(frame, "label", "departure", "hops") == [("B", None, 0), ("A", 10, 1)]
+        frame = g.time.earliest_arrival("A", min_wait=2, max_wait=3)
+        assert rows(frame, "label", "arrival") == [("A", None), ("B", 10)]

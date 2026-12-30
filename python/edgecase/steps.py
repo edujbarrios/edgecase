@@ -87,6 +87,8 @@ class Step:
     result: Any = None
     sub_steps: list[Step] = field(default_factory=list)
     timestamp: float = field(default_factory=time.monotonic)
+    # The time of the graph's clock (`time.clock()`) when the step was made, if it had one
+    clock: Any = None
 
     def __repr__(self) -> str:
         sub = f"  [{len(self.sub_steps)} sub-steps]" if self.sub_steps else ""
@@ -184,6 +186,7 @@ class StepList(list):
                 "edges_selected": s.delta.edges_selected,
                 "sub_step_count": len(s.sub_steps),
                 "timestamp": s.timestamp,
+                "clock": None if s.clock is None else str(s.clock),
             }
             results.append(d)
         return results
@@ -209,7 +212,8 @@ class StepList(list):
         lines = []
         for s in self:
             sub = f"  [{len(s.sub_steps)} sub-steps]" if s.sub_steps else ""
-            lines.append(f"  {s.index + 1:>3}  {s.kind:<14s} {s.method}(){sub}")
+            at = f"  at {s.clock}" if s.clock is not None else ""
+            lines.append(f"  {s.index + 1:>3}  {s.kind:<14s} {s.method}(){sub}{at}")
         return "StepList([\n" + "\n".join(lines) + "\n])"
 
     def play(
