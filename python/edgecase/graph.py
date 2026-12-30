@@ -187,6 +187,13 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, numbers.Real) and not isinstance(value, bool)
 
 
+def _is_types(value: Any) -> bool:
+    """True for a type (a string) or a list or tuple of them."""
+    if isinstance(value, str):
+        return True
+    return isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value)
+
+
 _SET_OPS = ("union", "intersect", "difference", "replace")
 
 
@@ -40410,6 +40417,8 @@ class Graph:
         threshold: Optional[float] = None,
         rel: Optional[str] = "SIMILAR_TO",
         metric: str = "cosine",
+        types: Union[str, list[str], None] = None,
+        between: Optional[tuple] = None,
     ) -> "Graph":
         """
         Join each node to the nodes whose vectors are nearest its own.
@@ -40433,6 +40442,14 @@ class Graph:
         for 10,000 nodes with vectors of 384 values, two or three minutes for 100,000, and
         about four hours for a million (on 12 cores).
 
+        In a graph of more than one kind of node, `types=` joins only the nodes of those types
+        to each other, and `between=(a, b)` joins only nodes of types `a` to nodes of types `b`:
+        each node of `a` to its `k` nearest of `b`, and each node of `b` to its `k` nearest of
+        `a`. That keeps the kinds apart where their scores differ: in a shared embedding space
+        of images and text, an image and its caption are often less alike than two images, so
+        each kind of edge wants its own `k=` and `threshold=` (`from_multimodal()` makes all
+        three).
+
         Parameters
         ----------
         name
@@ -40448,6 +40465,13 @@ class Graph:
         metric
             `"cosine"` (the default), `"dot"` or `"euclidean"`. With `"euclidean"`, an edge's
             weight is the distance, so nearer nodes have lighter edges.
+        types
+            Only join the nodes whose `type` attribute is one of these (or, for a node with a
+            list of types, includes one) to each other. Default is `None`, for every type.
+        between
+            A pair of types (each a type or a list of them), `(a, b)`, to join only nodes of `a`
+            to nodes of `b`, and never two of the same side. A node of both is never joined to
+            itself. Default is `None`; it can't be given with `types=`.
 
         Returns
         -------
@@ -40458,9 +40482,10 @@ class Graph:
         ------
         ValueError
             If no node has a vector in `name`, the vectors differ in length, `k=` isn't a
-            positive integer, or `metric=` isn't one of the three.
+            positive integer, `metric=` isn't one of the three, or `types=` and `between=` are
+            both given.
         TypeError
-            If a node's value of `name` isn't a `Vector`.
+            If a node's value of `name` isn't a `Vector`, or `between=` isn't a pair of types.
 
         See Also
         --------
@@ -40503,6 +40528,24 @@ class Graph:
         carol.add_knn_edges("embedding", k=2, threshold=0.9)
         carol.plot(label_by="label", edge_label_by="weight", seed=3)
         ```
+
+        With `between=`, the ghosts are joined only to people. Each ghost is joined to the
+        person most like it, and each person to the ghost most like it, but Bob Cratchit and
+        Fred, alike as they are, aren't joined to each other:
+
+        ```{python}
+        cast = (
+            ec.Graph()
+            .add_nodes(["Scrooge", "Bob Cratchit", "Fred"], type="person")
+            .add_nodes(["Marley", "Ghost of Christmas Past"], type="ghost")
+        )
+        cast.set_node_vectors(
+            "embedding",
+            [[0.9, 0.3, 0.1], [0.3, 0.0, 0.9], [0.2, 0.1, 0.8], [0.6, 0.9, 0.0], [0.1, 1.0, 0.2]],
+        )
+        cast.add_knn_edges("embedding", k=1, between=("ghost", "person"))
+        cast.get_edge_df(labels=True)
+        ```
         """
         if isinstance(k, bool) or not isinstance(k, int) or k < 1:
             raise ValueError(f"k= must be a positive integer; got {k!r}")
@@ -40510,16 +40553,50 @@ class Graph:
             raise TypeError(f"threshold= must be a number; got {threshold!r}")
         if rel is not None and not isinstance(rel, str):
             raise TypeError(f"rel= must be a string or None; got {rel!r}")
-        ids, vectors = self._node_vectors(name)
-        pairs = rust.vector_knn_pairs(
-            vectors, k, metric, None if threshold is None else float(threshold)
-        )
+        if between is not None:
+            if types is not None:
+                raise ValueError("give types= or between=, not both")
+            if (
+                not isinstance(between, (tuple, list))
+                or len(between) != 2
+                or not all(_is_types(side) for side in between)
+            ):
+                raise TypeError(
+                    f"between= must be a pair of types, each a type or a list of them; "
+                    f"got {between!r}"
+                )
+        cutoff = None if threshold is None else float(threshold)
+
+        # The pairs, as node IDs, from the smaller to the larger
+        if between is None:
+            ids = None
+            if types is not None:
+                ids = self._of_types(sorted(self.get_node_ids(limit=None)), types)
+            ids, vectors = self._node_vectors(name, ids)
+            if not ids:
+                self._node_vectors(name)  # says so if no node at all has a vector
+            found = [
+                (ids[i], ids[j], score)
+                for i, j, score in rust.vector_knn_pairs(vectors, k, metric, cutoff)
+            ]
+        else:
+            every = sorted(self.get_node_ids(limit=None))
+            a_ids, a_vectors = self._node_vectors(name, self._of_types(every, between[0]))
+            b_ids, b_vectors = self._node_vectors(name, self._of_types(every, between[1]))
+            if not a_ids and not b_ids:
+                self._node_vectors(name)
+            found = sorted(
+                (min(a_ids[i], b_ids[j]), max(a_ids[i], b_ids[j]), score)
+                for i, j, score in rust.vector_knn_between(a_vectors, b_vectors, k, metric, cutoff)
+                if a_ids[i] != b_ids[j]
+            )
+
         joined = {(min(s, t), max(s, t)) for _, s, t in self._graph.edges()}
         added = []
-        for i, j, score in pairs:
-            source, target = ids[i], ids[j]
+        for source, target, score in found:
             if (source, target) in joined:
                 continue
+            joined.add((source, target))
             self._graph.add_edge(
                 rust.Edge(
                     id=0,
@@ -40541,6 +40618,10 @@ class Graph:
                 args.append(f"rel={rel!r}")
             if metric != "cosine":
                 args.append(f"metric={metric!r}")
+            if types is not None:
+                args.append(f"types={types!r}")
+            if between is not None:
+                args.append(f"between={between!r}")
             n = len(added)
             self._record_step(
                 KIND_BUILD_EDGES,

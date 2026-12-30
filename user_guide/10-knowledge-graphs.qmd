@@ -382,7 +382,8 @@ one, and Marley, whose descriptions use the question's words in about the same p
 model's embeddings would find the spirits themselves. The same embeddings can find names for one entity
 that share no words, with `find_duplicate_nodes(method="vector")`, and
 [`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd) joins each node to the nodes most like
-it.
+it. Graphs of images and text, from embeddings of both in one space, are covered in
+[Images and text](multimodal-graphs.qmd).
 
 ## Gathering the graph around the seeds
 
@@ -596,6 +597,7 @@ and reading GraphRAG's own output with [`from_graphrag()`](../reference/from_gra
 | Give nodes embeddings | `Graph.set_node_vectors()` |
 | Find the nodes nearest a vector or another node | `Graph.vector_search()` |
 | Join each node to the nodes most like it | `Graph.add_knn_edges()` |
+| Build a graph of images and texts from their embeddings | `from_multimodal()` |
 | Gather the part of a graph around some nodes for a prompt | `Graph.retrieve()` |
 | Write a graph or a retrieval as text for a prompt | `Graph.to_context()` |
 | Put the reports on the seeds' communities in a prompt | `Graph.retrieve(method="community", reports=)` |

@@ -1366,6 +1366,7 @@ reference:
         - from_dot
         - from_triples
         - from_graph_documents
+        - from_multimodal
         - from_graphrag
         - to_graphrag
         - save_kg
