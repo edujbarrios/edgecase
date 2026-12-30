@@ -1,0 +1,272 @@
+---
+title: Images and text
+guide-section: "Working with graphs"
+---
+
+```{python}
+#| echo: false
+#| output: false
+import great_docs as gd
+
+gd.enable_tbl_preview(n_head=8, n_tail=3)
+```
+
+A collection of pictures often comes with text: captions, alt text, the passages the pictures
+illustrate, the descriptions in a catalog. A *multimodal* embedding model such as CLIP or SigLIP
+places images and texts in one space, so that an image is near the texts that describe it and near
+other images like it. A graph of the collection, with each image and each text as a node joined
+to the records most like it, can then answer questions about the collection as a whole: which
+captions don't fit their pictures, which pictures a passage goes with, which pictures are alike.
+EdgeCase builds the graph from embeddings made beforehand, by any model; it opens no image and
+runs no model:
+
+| Stage | Methods |
+|---|---|
+| Build the graph from the embeddings | [`from_multimodal()`](../reference/from_multimodal.qmd) |
+| Find the captions that don't fit their pictures | [`get_edge_df()`](../reference/Graph.get_edge_df.qmd) |
+| Find the pictures for a text, or the texts for a picture | [`vector_search()`](../reference/Graph.vector_search.qmd) |
+| Join records of two kinds in any graph | [`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd) |
+
+This page builds a graph of six illustrations for *A Christmas Carol*, their captions, and two
+passages from the book, with embeddings made up for the page. Embeddings of the text alone, and
+knowledge graphs built from what a language model finds in a text, are covered in
+[Knowledge graphs](knowledge-graphs.qmd).
+
+## Building the graph
+
+A real collection's embeddings come from a model. With the `sentence-transformers` package, for
+example, a CLIP model embeds a list of images and a list of texts in the same space, a row of 512
+numbers for each:
+
+```{python}
+#| eval: false
+from PIL import Image
+from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer("clip-ViT-B-32")
+image_embeddings = model.encode([Image.open(path) for path in images])
+text_embeddings = model.encode(texts)
+```
+
+On this page, an `embed()` stands in for the model. It counts a few words in a description of
+what a record is about (for a picture, what it shows), where a model would give hundreds of
+numbers that capture its meaning. Its last value, 1.3 for an image and -1.3 for a text, sets the two
+kinds apart, as a real model's embeddings are set apart (more on that below):
+
+```{python}
+import edgecase as ec
+import polars as pl
+
+topics = ["ghost", "chains", "party", "dance", "child", "grave", "bell", "fire"]
+
+
+def embed(words, kind):
+    counts = [words.split().count(topic) for topic in topics]
+    return counts + [1.3 if kind == "image" else -1.3]
+```
+
+The six pictures, each with what it shows, and eight texts: the six captions, and two passages that
+no picture is known to go with:
+
+```{python}
+pictures = {
+    "marleys-ghost.jpg": "ghost chains chains bell",
+    "fezziwigs-ball.jpg": "party dance dance fire",
+    "scrooges-third-visitor.jpg": "ghost party fire fire",
+    "the-last-of-the-spirits.jpg": "ghost grave grave",
+    "ignorance-and-want.jpg": "ghost child child",
+    "the-first-spirit.jpg": "ghost bell fire",
+}
+writing = {
+    "Marley's Ghost": "ghost chains",
+    "Mr. Fezziwig's Ball": "party dance",
+    "Scrooge's Third Visitor": "ghost party fire",
+    "The Last of the Spirits": "ghost grave",
+    "Ignorance and Want": "ghost child child",
+    "Scrooge Extinguishes the First of the Three Spirits": "ghost bell fire",
+    "The chain he drew was clasped about his middle": "ghost chains",
+    "In came a fiddler with a music-book": "party dance",
+}
+images = list(pictures)
+texts = list(writing)
+image_embeddings = [embed(words, "image") for words in pictures.values()]
+text_embeddings = [embed(words, "text") for words in writing.values()]
+```
+
+The catalog says which caption goes with which picture, as `(image, text)` pairs of places in the
+two lists. Two of them are wrong: the third and fourth pictures have each other's captions.
+
+```{python}
+captions = [(0, 0), (1, 1), (2, 3), (3, 2), (4, 4), (5, 5)]
+```
+
+[`from_multimodal()`](../reference/from_multimodal.qmd) makes a node of each image and each text,
+labeled `image:0`, `text:0` and so on, of type `"image"` or `"text"`, with the image's path in
+`image_uri` or the text in `text`, its place in its list in `record_index`, and its embedding in
+`embedding`:
+
+```{python}
+leech = ec.from_multimodal(
+    images, texts, image_embeddings, text_embeddings, caption_pairs=captions, k=2
+)
+leech.get_node_df().drop("embedding")
+```
+
+It joins the records by cosine similarity, in three kinds of edge, each with its own `rel`: each
+image to its `k` nearest images (`IMAGE_SIMILARITY`), each text to its `k` nearest texts
+(`TEXT_SIMILARITY`), and each image to its `k` nearest texts and each text to its `k` nearest
+images (`CROSS_MODAL_SIMILARITY`). Two records are joined when either is among the other's `k`
+nearest, with the similarity as the edge's weight. Each known caption is a `HAS_CAPTION` edge of
+weight 1, whether or not the picture and the text are near each other:
+
+```{python}
+leech.plot(color_by="type", edge_color_by="rel", label_by="label", seed=1)
+```
+
+## The gap between images and texts
+
+The similarities of the three kinds aren't alike. Summed up by kind, the cross-modal ones are far
+lower than the others:
+
+```{python}
+def by_kind(graph):
+    return (
+        graph.get_edge_df()
+        .group_by("rel")
+        .agg(
+            edges=pl.len(),
+            lowest=pl.col("weight").min(),
+            mean=pl.col("weight").mean(),
+            highest=pl.col("weight").max(),
+        )
+        .sort("rel")
+    )
+
+
+by_kind(leech)
+```
+
+That's how real models behave, too. A model like CLIP learns to put an image nearer its own
+caption than other captions, but it keeps the images in one region of the space and the texts in
+another, a *modality gap*. With CLIP, an image and its caption often score around 0.3, while two
+images of quite different things can score more. (The last value of `embed()` makes the same gap here.)
+
+So a threshold that suits one kind of edge is wrong for another. At 0.3 for every kind, every
+image and text edge passes, and only two of the ten cross-modal edges do:
+
+```{python}
+by_kind(
+    ec.from_multimodal(
+        images,
+        texts,
+        image_embeddings,
+        text_embeddings,
+        caption_pairs=captions,
+        k=2,
+        threshold=0.3,
+    )
+)
+```
+
+`k=` and `threshold=` each take a number for every kind, or a dict with any of the keys `"image"`,
+`"text"` and `"cross"`, where a kind left out takes the default (5 and 0). Here the images and
+texts are held to a higher bar than the cross-modal edges:
+
+```{python}
+by_kind(
+    ec.from_multimodal(
+        images,
+        texts,
+        image_embeddings,
+        text_embeddings,
+        caption_pairs=captions,
+        k=2,
+        threshold={"image": 0.5, "text": 0.6, "cross": 0.2},
+    )
+)
+```
+
+A threshold can be anywhere from -1 to 1. The right ones depend on the model and the collection,
+and are best read off the similarities of pairs known to belong together, such as the known
+captions.
+
+## Checking the captions
+
+A caption that fits its picture should be among the texts nearest it, or the picture among the
+images nearest the caption, and then the two are joined by a cross-modal edge as well as by
+`HAS_CAPTION`. The captions with no cross-modal edge beside them are the ones to look at:
+
+```{python}
+edges = leech.get_edge_df(labels=True)
+near = edges.filter(pl.col("rel") == "CROSS_MODAL_SIMILARITY").select("source", "target")
+edges.filter(pl.col("rel") == "HAS_CAPTION").join(near, on=["source", "target"], how="anti")
+```
+
+These are the two swapped captions: "The Last of the Spirits" given to the third visitor's
+picture, and "Scrooge's Third Visitor" to the picture of the last spirit. With `k=2`, a caption is
+flagged only when it isn't among its picture's two nearest texts, and the picture isn't among the
+caption's two nearest images. A larger `k` flags fewer, and a smaller one more. A flag says that
+the model placed the two apart, which is a reason to look, not proof that the caption is wrong.
+
+## Searching the collection
+
+Each node keeps its embedding, so [`vector_search()`](../reference/Graph.vector_search.qmd) finds
+the records nearest a query, best first. Because of the gap, a text query finds texts first, so
+`types=` keeps the search to the kind wanted. The pictures for a query about ghosts at a grave:
+
+```{python}
+leech.vector_search(embed("ghost grave", "text"), "embedding", types="image", k=3)
+```
+
+A node can be the query, too. The texts nearest the picture of the third visitor are its true
+caption, then the first spirit's:
+
+```{python}
+leech.vector_search("image:2", "embedding", types="text", k=3)
+```
+
+And the picture for each of the two passages:
+
+```{python}
+pl.concat(
+    [leech.vector_search(text, "embedding", types="image", k=1) for text in ["text:6", "text:7"]]
+)
+```
+
+The passage about Marley's chains goes with the picture of Marley's ghost, and the fiddler with
+the ball at Fezziwig's.
+
+## Joining two kinds of node in any graph
+
+`from_multimodal()` makes its edges with [`add_knn_edges()`](../reference/Graph.add_knn_edges.qmd),
+which joins each node with a vector to the nodes most like it, and which can do the same in any
+graph with more than one type of node. `types=` joins only the nodes of the given types to each
+other, and `between=(a, b)` joins only nodes of type `a` to nodes of type `b`: each node of `a` to
+its `k` nearest of `b`, and each node of `b` to its `k` nearest of `a`. The types can be any two,
+such as products and their reviews, or papers and their figures.
+
+A pair that already has an edge gets no second one. That makes `between=` useful on the graph of
+the pictures and their known captions alone (`k=0` makes no similarity edges): each picture and
+each text is joined to its nearest of the other kind, unless the two are already joined as
+picture and caption.
+
+```{python}
+catalog = ec.from_multimodal(
+    images, texts, image_embeddings, text_embeddings, caption_pairs=captions, k=0
+)
+catalog.add_knn_edges("embedding", k=1, between=("image", "text"), rel="SUGGESTED_CAPTION")
+catalog.get_edge_df(labels=True).filter(pl.col("rel") == "SUGGESTED_CAPTION")
+```
+
+The two swapped pictures are each joined to their true caption, and the two passages to the
+pictures they describe. The other pictures' nearest texts are their own captions, already joined.
+
+## Summary
+
+| Task | Method |
+|---|---|
+| Build a graph of images and texts from their embeddings | `from_multimodal()` |
+| Give each kind of similarity edge its own `k` and threshold | `from_multimodal(k={...}, threshold={...})` |
+| Find the records nearest a query, of one kind | `Graph.vector_search(types=)` |
+| Join the nodes of some types to each other by their vectors | `Graph.add_knn_edges(types=)` |
+| Join the nodes of one type to the nodes of another | `Graph.add_knn_edges(between=)` |

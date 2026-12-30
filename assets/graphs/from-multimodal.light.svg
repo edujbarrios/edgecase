@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" xml:space="preserve">
+<title>Images and texts</title>
+<rect width="760" height="220" fill="#ffffff"/>
+<rect x="59.0" y="38.0" width="246.0" height="120.0" rx="4" fill="#ffffff" stroke="#1f2328" stroke-opacity="0.35" stroke-width="1"/>
+<line x1="362.0" y1="98.0" x2="390.0" y2="98.0" stroke="#1f2328" stroke-opacity="1.0" stroke-width="2.25" stroke-linecap="round"/>
+<polygon points="398.0,98.0 389.0,102.5 389.0,93.5" fill="#1f2328" fill-opacity="1.0"/>
+<line x1="59.0" y1="58.0" x2="305.0" y2="58.0" stroke="#1f2328" stroke-opacity="0.5" stroke-width="1" stroke-linecap="round"/>
+<line x1="59.0" y1="78.0" x2="305.0" y2="78.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="59.0" y1="98.0" x2="305.0" y2="98.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="59.0" y1="118.0" x2="305.0" y2="118.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="59.0" y1="138.0" x2="305.0" y2="138.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="119.0" y1="38.0" x2="119.0" y2="158.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<line x1="229.0" y1="38.0" x2="229.0" y2="158.0" stroke="#1f2328" stroke-opacity="0.2" stroke-width="1" stroke-linecap="round"/>
+<path d="M 488.40 40.80 L 562.00 40.80" fill="none" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5" stroke-linecap="round"/>
+<rect x="508.78" y="32.80" width="32.84" height="16" rx="3" fill="#ffffff"/>
+<text x="525.20" y="40.80" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#1f2328" fill-opacity="1">0.92</text>
+<path d="M 479.10 55.33 L 518.50 140.67" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<rect x="482.38" y="90.00" width="32.84" height="16" rx="3" fill="#ffffff"/>
+<text x="498.80" y="98.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#c2410c" fill-opacity="1">0.98</text>
+<path d="M 571.30 55.33 L 531.90 140.67" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<rect x="535.18" y="90.00" width="32.84" height="16" rx="3" fill="#ffffff"/>
+<text x="551.60" y="98.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#c2410c" fill-opacity="1">0.98</text>
+<path d="M 683.60 56.80 L 683.60 139.20" fill="none" stroke="#c2410c" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<rect x="667.18" y="73.52" width="32.84" height="16" rx="3" fill="#ffffff"/>
+<text x="683.60" y="81.52" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#c2410c" fill-opacity="1">0.98</text>
+<path d="M 467.87 56.77 L 467.23 59.84 L 466.67 62.87 L 466.20 65.86 L 465.82 68.81 L 465.53 71.73 L 465.32 74.60 L 465.20 77.43 L 465.17 80.22 L 465.22 82.97 L 465.36 85.68 L 465.59 88.35 L 465.90 90.98 L 466.30 93.57 L 466.79 96.12 L 467.37 98.63 L 468.03 101.10 L 468.79 103.53 L 469.62 105.92 L 470.55 108.26 L 471.56 110.57 L 472.66 112.84 L 473.85 115.07 L 475.12 117.25 L 476.48 119.40 L 477.93 121.51 L 479.47 123.58 L 481.09 125.60 L 482.80 127.59 L 484.60 129.53 L 486.48 131.44 L 488.45 133.31 L 490.51 135.13 L 492.65 136.92 L 494.89 138.66 L 497.21 140.37 L 499.61 142.03 L 502.11 143.65 L 504.69 145.24 L 507.36 146.78 L 510.11 148.29 L 510.11 148.29" fill="none" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<rect x="445.08" y="102.57" width="52.97" height="16" rx="3" fill="#ffffff"/>
+<text x="471.56" y="110.57" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#0e7490" fill-opacity="1">caption</text>
+<path d="M 672.32 52.81 L 670.48 55.10 L 668.72 57.39 L 667.07 59.68 L 665.51 61.96 L 664.04 64.25 L 662.68 66.54 L 661.40 68.83 L 660.23 71.12 L 659.15 73.40 L 658.16 75.69 L 657.28 77.98 L 656.48 80.27 L 655.79 82.56 L 655.19 84.84 L 654.68 87.13 L 654.27 89.42 L 653.96 91.71 L 653.75 94.00 L 653.63 96.28 L 653.60 98.57 L 653.67 100.86 L 653.84 103.15 L 654.11 105.44 L 654.47 107.72 L 654.92 110.01 L 655.48 112.30 L 656.12 114.59 L 656.87 116.88 L 657.71 119.16 L 658.64 121.45 L 659.67 123.74 L 660.80 126.03 L 662.03 128.32 L 663.35 130.60 L 664.76 132.89 L 666.28 135.18 L 667.88 137.47 L 669.59 139.76 L 671.39 142.04 L 672.32 143.19" fill="none" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25" stroke-linecap="round"/>
+<rect x="627.12" y="90.00" width="52.97" height="16" rx="3" fill="#ffffff"/>
+<text x="653.60" y="98.00" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" fill="#0e7490" fill-opacity="1">caption</text>
+<circle cx="472.4" cy="40.8" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="578.0" cy="40.8" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="683.6" cy="40.8" r="16" fill="#ffffff" stroke="#1f2328" stroke-opacity="1" stroke-width="1.5"/>
+<circle cx="525.2" cy="155.2" r="16" fill="#ddecef" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25"/>
+<circle cx="683.6" cy="155.2" r="16" fill="#ddecef" stroke="#0e7490" stroke-opacity="1" stroke-width="2.25"/>
+<text x="182.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">images, texts and their embeddings</text>
+<text x="578.0" y="206.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#1f2328" fill-opacity="0.72">ec.from_multimodal(..., k=1, threshold=0.8)</text>
+<text x="89.0" y="48.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">record</text>
+<text x="174.0" y="48.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">value</text>
+<text x="267.0" y="48.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" fill="#1f2328" fill-opacity="0.7">embedding</text>
+<text x="89.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">image:0</text>
+<text x="174.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">marley.jpg</text>
+<text x="267.0" y="68.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">[1, 0.1]</text>
+<text x="89.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">image:1</text>
+<text x="174.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">spirit.jpg</text>
+<text x="267.0" y="88.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">[0.9, 0.5]</text>
+<text x="89.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">image:2</text>
+<text x="174.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">ball.jpg</text>
+<text x="267.0" y="108.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">[0.1, 1]</text>
+<text x="89.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">text:0</text>
+<text x="174.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">Marley's Ghost</text>
+<text x="267.0" y="128.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">[0.9, 0.3]</text>
+<text x="89.0" y="148.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">text:1</text>
+<text x="174.0" y="148.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">Fezziwig's Ball</text>
+<text x="267.0" y="148.0" text-anchor="middle" dominant-baseline="central" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="400" fill="#1f2328" fill-opacity="1">[0.3, 0.9]</text>
+<text x="472.4" y="14.8" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">image:0</text>
+<text x="578.0" y="14.8" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">image:1</text>
+<text x="683.6" y="14.8" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">image:2</text>
+<text x="525.2" y="181.2" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">text:0</text>
+<text x="683.6" y="181.2" text-anchor="middle" dominant-baseline="central" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="13" font-weight="600" fill="#1f2328" fill-opacity="1.0">text:1</text>
+</svg>

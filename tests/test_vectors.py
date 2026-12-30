@@ -14,7 +14,7 @@ import edgecase.vectors as ec_vectors
 import numpy as np
 import polars as pl
 import pytest
-from edgecase._core import vector_knn_pairs, vector_top_k
+from edgecase._core import vector_knn_between, vector_knn_pairs, vector_top_k
 from edgecase.errors import NodeNotFoundError
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -77,6 +77,19 @@ def _knn_pairs(matrix, k, metric, threshold=None):
         scores = _scores(matrix, matrix[i], metric)
         for j in _ranked(scores, metric, skip=i, threshold=threshold, k=k):
             pairs[(min(i, j), max(i, j))] = scores[j]
+    return pairs
+
+
+def _knn_between(a, b, k, metric, threshold=None):
+    pairs = {}
+    for i in range(len(a)):
+        scores = _scores(b, a[i], metric)
+        for j in _ranked(scores, metric, threshold=threshold, k=k):
+            pairs[(i, j)] = scores[j]
+    for j in range(len(b)):
+        scores = _scores(a, b[j], metric)
+        for i in _ranked(scores, metric, threshold=threshold, k=k):
+            pairs[(i, j)] = scores[i]
     return pairs
 
 
@@ -545,6 +558,143 @@ class TestAddKnnEdges:
         scores = _scores(np.array(rows, dtype=np.float64), np.array(query, float), metric)
         got = vector_top_k(vectors, ec.Vector(query), k, metric)
         assert [i for i, _ in got] == _ranked(scores, metric, k=k)
+
+    @settings(max_examples=40, deadline=None)
+    @given(
+        a=st.lists(st.lists(st.integers(-3, 3), min_size=3, max_size=3), max_size=8),
+        b=st.lists(st.lists(st.integers(-3, 3), min_size=3, max_size=3), max_size=8),
+        k=st.integers(1, 4),
+        metric=st.sampled_from(["cosine", "dot", "euclidean"]),
+        threshold=st.one_of(st.none(), st.sampled_from([0.0, 0.5, 2.0])),
+    )
+    def test_knn_between_property(self, a, b, k, metric, threshold):
+        a_matrix = np.array(a, dtype=np.float64).reshape(-1, 3)
+        b_matrix = np.array(b, dtype=np.float64).reshape(-1, 3)
+        expected = _knn_between(a_matrix, b_matrix, k, metric, threshold)
+        got = vector_knn_between(
+            [ec.Vector(row) for row in a], [ec.Vector(row) for row in b], k, metric, threshold
+        )
+        assert [(i, j) for i, j, _ in got] == sorted(expected)
+        assert [s for _, _, s in got] == pytest.approx(
+            [expected[(i, j)] for i, j, _ in got], rel=1e-9, abs=1e-12
+        )
+
+    def test_knn_between_lengths_must_match(self):
+        with pytest.raises(ValueError, match="values"):
+            vector_knn_between([ec.Vector([1, 0])], [ec.Vector([1, 0, 0])], 1, "cosine")
+
+
+# add_knn_edges(types=, between=)
+
+CAST = {
+    "Scrooge": "person",
+    "Bob Cratchit": "person",
+    "Fred": "person",
+    "Marley": "ghost",
+    "Ghost of Christmas Past": "ghost",
+}
+
+
+def _cast():
+    g = ec.Graph()
+    for label, kind in CAST.items():
+        g.add_node(label, type=kind)
+    g.set_node_vectors(
+        "embedding",
+        [[0.9, 0.3, 0.1], [0.3, 0.0, 0.9], [0.2, 0.1, 0.8], [0.6, 0.9, 0.0], [0.1, 1.0, 0.2]],
+    )
+    return g
+
+
+def _labeled_pairs(g):
+    return {
+        frozenset((g.get_label_from_id(s), g.get_label_from_id(t))) for s, t in _edge_set(g)
+    }
+
+
+class TestScopedKnnEdges:
+    def test_types(self):
+        g = _cast()
+        g.add_knn_edges("embedding", k=1, types="person")
+        assert _labeled_pairs(g) == {
+            frozenset(("Scrooge", "Bob Cratchit")),
+            frozenset(("Bob Cratchit", "Fred")),
+        }
+        g.add_knn_edges("embedding", k=1, types=["ghost"])
+        assert frozenset(("Marley", "Ghost of Christmas Past")) in _labeled_pairs(g)
+        assert g.count_edges() == 3
+
+    def test_between(self):
+        g = _cast()
+        g.add_knn_edges("embedding", k=1, between=("ghost", "person"))
+        pairs = _labeled_pairs(g)
+        assert pairs == {
+            frozenset(("Scrooge", "Marley")),
+            frozenset(("Scrooge", "Ghost of Christmas Past")),
+            frozenset(("Bob Cratchit", "Ghost of Christmas Past")),
+            frozenset(("Fred", "Ghost of Christmas Past")),
+        }
+        # Every edge joins a ghost and a person, from the smaller ID
+        for s, t in _edge_set(g):
+            assert {CAST[g.get_label_from_id(s)], CAST[g.get_label_from_id(t)]} == {
+                "ghost",
+                "person",
+            }
+            assert s < t
+
+    @pytest.mark.parametrize("metric", ["cosine", "dot", "euclidean"])
+    def test_between_matches_brute_force(self, metric):
+        rng = np.random.default_rng(5)
+        matrix = rng.normal(size=(30, 6)).astype(np.float32)
+        g = ec.Graph(directed=True)
+        for i in range(30):
+            g.add_node(f"n{i}", type="a" if i % 3 else "b")
+        g.set_node_vectors("emb", matrix)
+        g.add_knn_edges("emb", k=2, metric=metric, between=(["b"], "a"))
+        a = [i for i in range(30) if i % 3]
+        b = [i for i in range(30) if not i % 3]
+        matrix = matrix.astype(np.float64)
+        expected = _knn_between(matrix[b], matrix[a], 2, metric)
+        edges = _edge_set(g)
+        want = {(min(b[i], a[j]) + 1, max(b[i], a[j]) + 1): s for (i, j), s in expected.items()}
+        assert set(edges) == set(want)
+        for pair, score in want.items():
+            assert edges[pair][0] == pytest.approx(score, rel=1e-9, abs=1e-12)
+
+    def test_a_node_of_both_sides_is_not_joined_to_itself(self):
+        g = ec.Graph()
+        g.add_node("x", type=["a", "b"])
+        g.add_node("y", type="b")
+        g.set_node_vectors("emb", [[1.0, 0.0], [0.0, 1.0]])
+        g.add_knn_edges("emb", k=2, between=("a", "b"))
+        assert _labeled_pairs(g) == {frozenset(("x", "y"))}
+        assert g.count_edges() == 1
+
+    def test_no_nodes_of_a_type(self):
+        g = _cast()
+        g.add_knn_edges("embedding", types="spirit")
+        g.add_knn_edges("embedding", between=("spirit", "person"))
+        assert g.count_edges() == 0
+        with pytest.raises(ValueError, match="no node has a vector"):
+            ec.Graph().add_node("x", type="a").add_knn_edges("emb", between=("a", "a"))
+
+    def test_errors(self):
+        g = _cast()
+        with pytest.raises(ValueError, match="not both"):
+            g.add_knn_edges("embedding", types="ghost", between=("ghost", "person"))
+        for bad in ["ghost", ("ghost",), ("ghost", "person", "spirit"), ("ghost", 3)]:
+            with pytest.raises(TypeError, match="between= must be a pair"):
+                g.add_knn_edges("embedding", between=bad)
+        assert g.count_edges() == 0
+
+    def test_step(self):
+        g = _cast()
+        g.add_knn_edges("embedding", k=1, types="person")
+        assert g.steps[-1].code == "G.add_knn_edges('embedding', k=1, types='person')"
+        g.add_knn_edges("embedding", k=1, between=("ghost", "person"))
+        step = g.steps[-1]
+        assert step.code == "G.add_knn_edges('embedding', k=1, between=('ghost', 'person'))"
+        assert len(step.delta.edges_added) == 4
 
 
 # find_duplicate_nodes(method="vector")

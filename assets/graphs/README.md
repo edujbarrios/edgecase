@@ -3217,6 +3217,14 @@ The design system lives in `scripts/doc_graphics/core.py`.
 ![Find isomorphism](../assets/graphs/find-isomorphism.light.svg){.lightbox fig-alt="Two directed graphs drawn differently. Graph a is a workflow where fetch points to build and test, and build points to test; graph b has nodes s1, s2, s3 with s1 pointing to s2 and s3, and s2 pointing to s3. Matching colors pair each node of a with its partner in b, and the card returns the mapping fetch to s1 (accent), build to s2 (teal), and test to s3 (violet), under which every edge of a lands on an edge of b." width="100%"}
 ```
 
+### `from_multimodal()` — Images and texts
+
+<img src="from-multimodal.light.svg" alt="Before: a table of five records, each with a two-number embedding: three images, marley.jpg, spirit.jpg and ball.jpg, and two texts, Marley&#x27;s Ghost and Fezziwig&#x27;s Ball. After from_multimodal() with k equal to 1, a threshold of 0.8 and two known captions, the three images in a row above the two texts, which are in a second color. The two ghost pictures are joined by an image similarity of 0.92. In the accent color, the cross-modal edges join each record to its nearest of the other kind: both ghost pictures to Marley&#x27;s Ghost, at 0.98, and the ball to Fezziwig&#x27;s Ball, at 0.98. Each known caption is a HAS_CAPTION edge, labeled caption, bowed beside the cross-modal edge between the same picture and text." width="570">
+
+```markdown
+![Images and texts](../assets/graphs/from-multimodal.light.svg){.lightbox fig-alt="Before: a table of five records, each with a two-number embedding: three images, marley.jpg, spirit.jpg and ball.jpg, and two texts, Marley's Ghost and Fezziwig's Ball. After from_multimodal() with k equal to 1, a threshold of 0.8 and two known captions, the three images in a row above the two texts, which are in a second color. The two ghost pictures are joined by an image similarity of 0.92. In the accent color, the cross-modal edges join each record to its nearest of the other kind: both ghost pictures to Marley's Ghost, at 0.98, and the ball to Fezziwig's Ball, at 0.98. Each known caption is a HAS_CAPTION edge, labeled caption, bowed beside the cross-modal edge between the same picture and text." width="100%"}
+```
+
 ### `generate_random_paths()` — Generate random paths
 
 <img src="generate-random-paths.light.svg" alt="Three copies of a six-node cycle, one per sampled path of length 4 (five nodes, seed 2). Each path&#x27;s edges and nodes are in its own color, accent, teal and violet, and filled badges give each node&#x27;s positions along the path, 0 for the start. The first path, 6, 1, 6, 1, 2, steps back and forth before moving on; the third, 5, 6, 5, 6, 5, never leaves one edge." width="570">

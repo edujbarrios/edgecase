@@ -146,6 +146,7 @@ from edgecase.io import (
     to_tree_data,
     to_tsv_edge_list,
 )
+from edgecase.multimodal import from_multimodal
 from edgecase.multiplex import MultiplexGraph
 from edgecase.obo import from_obo, read_obo
 from edgecase.ossie import from_ossie, materialize, read_ossie, to_ossie, write_ossie
@@ -275,6 +276,7 @@ __all__ = [
     "from_dot",
     "from_triples",
     "from_graph_documents",
+    "from_multimodal",
     "from_graphrag",
     "to_graphrag",
     "save_kg",
