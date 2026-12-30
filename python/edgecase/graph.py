@@ -40470,8 +40470,9 @@ class Graph:
             list of types, includes one) to each other. Default is `None`, for every type.
         between
             A pair of types (each a type or a list of them), `(a, b)`, to join only nodes of `a`
-            to nodes of `b`, and never two of the same side. A node of both is never joined to
-            itself. Default is `None`; it can't be given with `types=`.
+            to nodes of `b`, and never two of the same side. A node of both is excluded from
+            its own nearest neighbors before taking `k`. Default is `None`; it can't be given
+            with `types=`.
 
         Returns
         -------
@@ -40587,8 +40588,9 @@ class Graph:
                 self._node_vectors(name)
             found = sorted(
                 (min(a_ids[i], b_ids[j]), max(a_ids[i], b_ids[j]), score)
-                for i, j, score in rust.vector_knn_between(a_vectors, b_vectors, k, metric, cutoff)
-                if a_ids[i] != b_ids[j]
+                for i, j, score in rust.vector_knn_between(
+                    a_vectors, b_vectors, k, metric, cutoff, node_ids=(a_ids, b_ids)
+                )
             )
 
         joined = {(min(s, t), max(s, t)) for _, s, t in self._graph.edges()}

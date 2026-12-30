@@ -640,6 +640,37 @@ pub fn vector_knn_pairs(
     }))
 }
 
+/// Each vector of `from` with its `k` closest of `to`, as `(from index, to index, score)`.
+fn nearest_across(
+    from: &[&Vector],
+    to: &[&Vector],
+    k: usize,
+    metric: Metric,
+    threshold: Option<f64>,
+    node_ids: Option<(&[u64], &[u64])>,
+) -> Vec<(usize, usize, f64)> {
+    (0..from.len())
+        .into_par_iter()
+        .flat_map_iter(|i| {
+            let x = from[i];
+            let scored: Vec<(usize, f64)> = to
+                .iter()
+                .enumerate()
+                // Exclude the same node before ranking, not after taking the k.
+                .filter(|&(j, _)| match node_ids {
+                    Some((from_ids, to_ids)) => from_ids[i] != to_ids[j],
+                    None => true,
+                })
+                .map(|(j, y)| (j, metric.score(x, y)))
+                .filter(|&(_, s)| metric.within(s, threshold))
+                .collect();
+            closest(scored, Some(k), metric)
+                .into_iter()
+                .map(move |(j, s)| (i, j, s))
+        })
+        .collect()
+}
+
 /// The pairs of `vector_knn_between()`
 fn knn_across(
     a: &[&Vector],
@@ -647,27 +678,21 @@ fn knn_across(
     k: usize,
     metric: Metric,
     threshold: Option<f64>,
+    node_ids: Option<(&[u64], &[u64])>,
 ) -> Vec<(usize, usize, f64)> {
-    // Each vector of `from` with its `k` closest of `to`, as `(from index, to index, score)`
-    let nearest = |from: &[&Vector], to: &[&Vector]| -> Vec<(usize, usize, f64)> {
-        (0..from.len())
-            .into_par_iter()
-            .flat_map_iter(|i| {
-                let x = from[i];
-                let scored: Vec<(usize, f64)> = to
-                    .iter()
-                    .enumerate()
-                    .map(|(j, y)| (j, metric.score(x, y)))
-                    .filter(|&(_, s)| metric.within(s, threshold))
-                    .collect();
-                closest(scored, Some(k), metric)
-                    .into_iter()
-                    .map(move |(j, s)| (i, j, s))
-            })
-            .collect()
-    };
-    let mut pairs = nearest(a, b);
-    pairs.extend(nearest(b, a).into_iter().map(|(j, i, s)| (i, j, s)));
+    let mut pairs = nearest_across(a, b, k, metric, threshold, node_ids);
+    pairs.extend(
+        nearest_across(
+            b,
+            a,
+            k,
+            metric,
+            threshold,
+            node_ids.map(|(a_ids, b_ids)| (b_ids, a_ids)),
+        )
+        .into_iter()
+        .map(|(j, i, s)| (i, j, s)),
+    );
     pairs.sort_unstable_by_key(|x| (x.0, x.1));
     pairs.dedup_by(|x, y| x.0 == y.0 && x.1 == y.1);
     pairs
@@ -675,9 +700,10 @@ fn knn_across(
 
 /// The pairs `(i, j, score)` of a vector `i` of `a` and a vector `j` of `b` where either is among
 /// the other's `k` closest on the other side (within `threshold`), each pair once, sorted by
-/// `(i, j)`.
+/// `(i, j)`. With `node_ids=(a_ids, b_ids)`, a pair of entries with the same node ID
+/// is ineligible in either direction, even if the two sets overlap.
 #[pyfunction]
-#[pyo3(signature = (a, b, k, metric, threshold=None))]
+#[pyo3(signature = (a, b, k, metric, threshold=None, node_ids=None))]
 pub fn vector_knn_between(
     py: Python<'_>,
     a: Vec<Py<Vector>>,
@@ -685,8 +711,16 @@ pub fn vector_knn_between(
     k: usize,
     metric: &str,
     threshold: Option<f64>,
+    node_ids: Option<(Vec<u64>, Vec<u64>)>,
 ) -> PyResult<Vec<(usize, usize, f64)>> {
     let metric = Metric::parse(metric)?;
+    if let Some((a_ids, b_ids)) = &node_ids {
+        if a_ids.len() != a.len() || b_ids.len() != b.len() {
+            return Err(PyValueError::new_err(
+                "node_ids must have one ID for each vector on each side",
+            ));
+        }
+    }
     let dim = if a.is_empty() {
         first_dim(&b)
     } else {
@@ -697,7 +731,10 @@ pub fn vector_knn_between(
     Ok(py.allow_threads(|| {
         let a: Vec<&Vector> = a.iter().map(|v| v.get()).collect();
         let b: Vec<&Vector> = b.iter().map(|v| v.get()).collect();
-        knn_across(&a, &b, k, metric, threshold)
+        let ids = node_ids
+            .as_ref()
+            .map(|(a_ids, b_ids)| (a_ids.as_slice(), b_ids.as_slice()));
+        knn_across(&a, &b, k, metric, threshold, ids)
     }))
 }
 
@@ -935,14 +972,37 @@ mod tests {
             vector(&[0.1, 1.0]),
         ];
         let (a, b): (Vec<&Vector>, Vec<&Vector>) = (a.iter().collect(), b.iter().collect());
-        let pairs: Vec<(usize, usize)> = knn_across(&a, &b, 1, Metric::Cosine, None)
+        let pairs: Vec<(usize, usize)> = knn_across(&a, &b, 1, Metric::Cosine, None, None)
             .into_iter()
             .map(|(i, j, _)| (i, j))
             .collect();
         // a0's nearest is b0, a1's is b2, and b1's is a0
         assert_eq!(pairs, vec![(0, 0), (0, 1), (1, 2)]);
-        assert!(knn_across(&a, &b, 1, Metric::Cosine, Some(0.999)).is_empty());
-        assert!(knn_across(&a, &[], 3, Metric::Cosine, None).is_empty());
+        assert!(knn_across(&a, &b, 1, Metric::Cosine, Some(0.999), None).is_empty());
+        assert!(knn_across(&a, &[], 3, Metric::Cosine, None, None).is_empty());
+    }
+
+    #[test]
+    fn knn_across_excludes_shared_ids_before_ranking() {
+        let x = vector(&[1.0, 0.0]);
+        let y = vector(&[0.0, 1.0]);
+        // The scopes share both nodes, in a different order. Neither node can be its own
+        // neighbor; with k=1 each must select the other.
+        let a = [&x, &y];
+        let b = [&y, &x];
+        for metric in [Metric::Cosine, Metric::Dot, Metric::Euclidean] {
+            let pairs: Vec<_> = knn_across(&a, &b, 1, metric, None, Some((&[1, 2], &[2, 1])))
+                .into_iter()
+                .map(|(i, j, _)| (i, j))
+                .collect();
+            assert_eq!(pairs, vec![(0, 0), (1, 1)]);
+        }
+        // Distinct nodes with the very same vector must still be eligible.
+        assert_eq!(
+            knn_across(&[&x], &[&x], 1, Metric::Cosine, None, Some((&[1], &[2]))),
+            vec![(0, 0, 1.0)]
+        );
+        assert!(knn_across(&[&x], &[&x], 1, Metric::Cosine, None, Some((&[1], &[1]))).is_empty());
     }
 
     #[test]

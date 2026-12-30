@@ -80,15 +80,23 @@ def _knn_pairs(matrix, k, metric, threshold=None):
     return pairs
 
 
-def _knn_between(a, b, k, metric, threshold=None):
+def _knn_between(a, b, k, metric, threshold=None, node_ids=None):
     pairs = {}
+    if node_ids is None:
+        a_ids, b_ids = range(len(a)), range(len(a), len(a) + len(b))
+    else:
+        a_ids, b_ids = node_ids
+    a_index = {node: i for i, node in enumerate(a_ids)}
+    b_index = {node: j for j, node in enumerate(b_ids)}
     for i in range(len(a)):
         scores = _scores(b, a[i], metric)
-        for j in _ranked(scores, metric, threshold=threshold, k=k):
+        skip = b_index.get(a_ids[i])
+        for j in _ranked(scores, metric, skip=skip, threshold=threshold, k=k):
             pairs[(i, j)] = scores[j]
     for j in range(len(b)):
         scores = _scores(a, b[j], metric)
-        for i in _ranked(scores, metric, threshold=threshold, k=k):
+        skip = a_index.get(b_ids[j])
+        for i in _ranked(scores, metric, skip=skip, threshold=threshold, k=k):
             pairs[(i, j)] = scores[i]
     return pairs
 
@@ -579,6 +587,53 @@ class TestAddKnnEdges:
             [expected[(i, j)] for i, j, _ in got], rel=1e-9, abs=1e-12
         )
 
+    @pytest.mark.parametrize("metric", ["cosine", "dot", "euclidean"])
+    def test_knn_between_shared_ids(self, metric):
+        x, y = ec.Vector([1, 0]), ec.Vector([0, 1])
+        got = vector_knn_between([x, y], [y, x], 1, metric, node_ids=([10, 20], [20, 10]))
+        assert [(i, j) for i, j, _ in got] == [(0, 0), (1, 1)]
+        assert vector_knn_between([x], [x], 1, metric, node_ids=([10], [10])) == []
+        # The same vector may belong to two distinct nodes.
+        assert len(vector_knn_between([x], [x], 1, metric, node_ids=([10], [20]))) == 1
+        # The original call without IDs continues to treat the two sets as independent.
+        assert len(vector_knn_between([x], [x], 1, metric)) == 1
+
+    @settings(max_examples=50, deadline=None)
+    @given(
+        rows=st.lists(
+            st.lists(st.integers(-3, 3), min_size=3, max_size=3), min_size=1, max_size=10
+        ),
+        k=st.integers(1, 4),
+        metric=st.sampled_from(["cosine", "dot", "euclidean"]),
+        threshold=st.one_of(st.none(), st.sampled_from([0.0, 0.5, 2.0])),
+        data=st.data(),
+    )
+    def test_knn_between_overlapping_ids_property(self, rows, k, metric, threshold, data):
+        # Both sets are drawn from the same population, possibly in different orders.
+        ids = st.lists(st.integers(0, len(rows) - 1), unique=True, max_size=len(rows))
+        a, b = data.draw(ids), data.draw(ids)
+        matrix = np.array(rows, dtype=np.float64)
+        vectors = [ec.Vector(row) for row in rows]
+        expected = _knn_between(matrix[a], matrix[b], k, metric, threshold, node_ids=(a, b))
+        got = vector_knn_between(
+            [vectors[i] for i in a],
+            [vectors[j] for j in b],
+            k,
+            metric,
+            threshold,
+            node_ids=(a, b),
+        )
+        assert [(i, j) for i, j, _ in got] == sorted(expected)
+        assert [s for _, _, s in got] == pytest.approx(
+            [expected[(i, j)] for i, j, _ in got], rel=1e-9, abs=1e-12
+        )
+
+    def test_knn_between_node_id_lengths_must_match(self):
+        x = ec.Vector([1, 0])
+        for node_ids in [([], [10]), ([10], []), ([10, 20], [10])]:
+            with pytest.raises(ValueError, match="node_ids"):
+                vector_knn_between([x], [x], 1, "cosine", node_ids=node_ids)
+
     def test_knn_between_lengths_must_match(self):
         with pytest.raises(ValueError, match="values"):
             vector_knn_between([ec.Vector([1, 0])], [ec.Vector([1, 0, 0])], 1, "cosine")
@@ -669,6 +724,64 @@ class TestScopedKnnEdges:
         g.add_knn_edges("emb", k=2, between=("a", "b"))
         assert _labeled_pairs(g) == {frozenset(("x", "y"))}
         assert g.count_edges() == 1
+
+    @pytest.mark.parametrize("metric", ["cosine", "dot", "euclidean"])
+    def test_shared_types_do_not_consume_a_neighbor(self, metric):
+        g = ec.Graph()
+        g.add_nodes(["x", "y"], type=["a", "b"])
+        g.set_node_vectors("emb", [[1.0, 0.0], [0.0, 1.0]])
+        g.add_knn_edges("emb", k=1, metric=metric, between=("a", "b"))
+        assert _labeled_pairs(g) == {frozenset(("x", "y"))}
+        assert g.count_edges() == 1
+        assert len(g.steps[-1].delta.edges_added) == 1
+
+    def test_shared_types_with_identical_embeddings(self):
+        g = ec.Graph().add_nodes(["x", "y"], type=["a", "b"])
+        vector = ec.Vector([1, 0])
+        g.set_node_vectors("emb", {"x": vector, "y": vector})
+        g.add_knn_edges("emb", k=1, between=("a", "b"), threshold=1.0)
+        assert _labeled_pairs(g) == {frozenset(("x", "y"))}
+        assert g.count_edges() == 1
+
+    def test_only_shared_node_has_no_neighbor(self):
+        g = ec.Graph().add_node("x", type=["a", "b"])
+        g.set_node_vectors("emb", [[1, 0]])
+        g.add_knn_edges("emb", k=5, between=("a", "b"))
+        assert g.count_edges() == 0
+
+    @pytest.mark.parametrize(
+        "metric,threshold",
+        [
+            ("cosine", None),
+            ("cosine", 0.25),
+            ("dot", None),
+            ("dot", 0.5),
+            ("euclidean", None),
+            ("euclidean", 2.0),
+        ],
+    )
+    @pytest.mark.parametrize("k", [1, 3, 10])
+    def test_overlapping_types_match_brute_force(self, metric, threshold, k):
+        a = [0, 1, 3, 4, 6]
+        b = [1, 2, 4, 5, 6]
+        matrix = np.random.default_rng(42).normal(size=(7, 6)).astype(np.float32)
+        g = ec.Graph()
+        for i in range(len(matrix)):
+            kinds = [kind for kind, members in [("a", a), ("b", b)] if i in members]
+            g.add_node(f"n{i}", type=kinds)
+        g.set_node_vectors("emb", matrix)
+        g.add_knn_edges("emb", k=k, metric=metric, threshold=threshold, between=("a", "b"))
+        matrix = matrix.astype(np.float64)
+        expected = _knn_between(matrix[a], matrix[b], k, metric, threshold, node_ids=(a, b))
+        want = {
+            (min(a[i], b[j]) + 1, max(a[i], b[j]) + 1): score
+            for (i, j), score in expected.items()
+        }
+        edges = _edge_set(g)
+        assert set(edges) == set(want)
+        assert g.count_edges() == len(want)
+        for pair, score in want.items():
+            assert edges[pair][0] == pytest.approx(score, rel=1e-9, abs=1e-12)
 
     def test_no_nodes_of_a_type(self):
         g = _cast()
